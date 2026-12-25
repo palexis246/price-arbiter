@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import hmac
+import io
 import logging
 from collections import Counter
 from contextlib import asynccontextmanager
@@ -13,7 +15,7 @@ from typing import Any, AsyncIterator
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, status
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import Engine
 from sqlmodel import Session, select
@@ -49,6 +51,7 @@ from models import (
     ProductCreateRequest,
     ProductDossier,
     StoreKnowledge,
+    StoreRuleImportItem,
     StoreRuleUpdateRequest,
     UserPreferences,
     ensure_utc,
@@ -62,6 +65,13 @@ from scrapers.store_templates import RawOfferData, apply_localization_and_taxes
 
 logger = logging.getLogger(__name__)
 TEMPLATES_DIR = Path(__file__).resolve().parent / "web" / "templates"
+
+
+def _csv_safe_text(value: Any) -> str:
+    text = "" if value is None else str(value)
+    if text and text[0] in ("=", "+", "@", "\t", "\r"):
+        return f"'{text}"
+    return text
 
 
 @dataclass
@@ -616,6 +626,7 @@ def create_app(
             "model": svc.settings.llm_model,
             "llm_configured": svc.llm_client.enabled,
             "telegram_configured": svc.settings.telegram_enabled,
+            "search_providers": svc.settings.active_search_providers,
         }
 
     @app.get("/", response_class=HTMLResponse)
@@ -1123,6 +1134,121 @@ def create_app(
             ],
         }
 
+    @app.get("/api/products/{product_id}/history.csv", dependencies=[Depends(verify_api_key)])
+    async def api_product_history_csv(
+        product_id: int,
+        days: int = Query(default=30, ge=1, le=365),
+        session: Session = Depends(get_session),
+    ) -> Response:
+        product = session.get(Product, product_id)
+        if product is None:
+            raise HTTPException(status_code=404, detail="Product not found")
+        cutoff = utcnow() - timedelta(days=days)
+        rows = session.exec(
+            select(PriceSnapshot)
+            .where(PriceSnapshot.product_id == product_id, PriceSnapshot.recorded_at >= cutoff)
+            .order_by(PriceSnapshot.recorded_at.asc())
+        ).all()
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(
+            [
+                "recorded_at",
+                "domain",
+                "quantity",
+                "unit_price",
+                "shipping_cost",
+                "estimated_taxes",
+                "discount_total",
+                "total_cost",
+                "effective_unit_cost",
+                "currency",
+                "applied_coupons",
+            ]
+        )
+        for r in rows:
+            writer.writerow(
+                [
+                    _csv_safe_text(r.recorded_at.isoformat()),
+                    _csv_safe_text(r.domain),
+                    r.quantity,
+                    format(r.unit_price, "f"),
+                    format(r.shipping_cost, "f"),
+                    format(r.estimated_taxes, "f"),
+                    format(r.discount_total, "f"),
+                    format(r.total_cost, "f"),
+                    format(r.effective_unit_cost, "f"),
+                    _csv_safe_text(r.currency),
+                    _csv_safe_text(";".join(r.applied_coupons or [])),
+                ]
+            )
+        return Response(
+            content=buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="product-{product_id}-history.csv"'},
+        )
+
+    @app.get("/api/products/{product_id}/offers.csv", dependencies=[Depends(verify_api_key)])
+    async def api_product_offers_csv(
+        product_id: int,
+        session: Session = Depends(get_session),
+        svc: AppServices = Depends(get_services),
+    ) -> Response:
+        product = session.get(Product, product_id)
+        if product is None or not product.active:
+            raise HTTPException(status_code=404, detail="Product not found")
+        prefs = get_or_create_preferences(session, svc.settings)
+        opt = _compute_product_optimization(session, product, prefs, svc)
+        target_rows = [c for c in opt.candidates if c.quantity == product.target_qty]
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(
+            [
+                "domain",
+                "origin",
+                "detected_language",
+                "confidence_label",
+                "quantity",
+                "goods_subtotal",
+                "shipping_cost",
+                "shipping_known",
+                "estimated_vat",
+                "estimated_duty",
+                "discount_total",
+                "total_cost",
+                "effective_unit_cost",
+                "currency",
+                "is_stale",
+                "url",
+            ]
+        )
+        for c in target_rows:
+            writer.writerow(
+                [
+                    _csv_safe_text(c.domain),
+                    _csv_safe_text(c.ships_from_country or ""),
+                    _csv_safe_text(c.detected_language or ""),
+                    _csv_safe_text(c.confidence_label),
+                    c.quantity,
+                    format(c.goods_subtotal, "f"),
+                    format(c.shipping_cost, "f"),
+                    "true" if c.shipping_known else "false",
+                    format(c.estimated_vat, "f"),
+                    format(c.estimated_duty, "f"),
+                    format(c.discount_total, "f"),
+                    format(c.total_cost, "f"),
+                    format(c.effective_unit_cost, "f"),
+                    _csv_safe_text(c.currency),
+                    "true" if c.is_stale else "false",
+                    _csv_safe_text(c.url),
+                ]
+            )
+        return Response(
+            content=buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="product-{product_id}-offers.csv"'},
+        )
+
     @app.get("/api/products/{product_id}/dossier", dependencies=[Depends(verify_api_key)])
     async def api_get_dossier(
         product_id: int,
@@ -1300,6 +1426,33 @@ def create_app(
     async def api_list_stores(session: Session = Depends(get_session)) -> list[dict[str, Any]]:
         rows = session.exec(select(StoreKnowledge).order_by(StoreKnowledge.domain.asc())).all()
         return [r.model_dump(mode="json") for r in rows]
+
+    @app.post("/api/stores/import", dependencies=[Depends(verify_api_key)])
+    async def api_import_store_rules(
+        payload: list[StoreRuleImportItem],
+        session: Session = Depends(get_session),
+    ) -> dict[str, Any]:
+        if len(payload) > 200:
+            raise HTTPException(status_code=400, detail="Maximum 200 store rules per import")
+        imported_domains: list[str] = []
+        now = utcnow()
+        for item in payload:
+            clean_domain = extract_domain(item.domain)
+            if not clean_domain:
+                raise HTTPException(status_code=400, detail=f"Invalid domain: {item.domain}")
+            rule = session.get(StoreKnowledge, clean_domain)
+            if rule is None:
+                rule = StoreKnowledge(domain=clean_domain)
+            updates = item.model_dump(exclude_unset=True, exclude={"domain"})
+            for key, value in updates.items():
+                if key == "payment_methods" and value is not None:
+                    value = [str(m).strip().lower() for m in value if str(m).strip()]
+                setattr(rule, key, value)
+            rule.updated_at = now
+            session.add(rule)
+            imported_domains.append(clean_domain)
+        session.commit()
+        return {"imported": len(imported_domains), "domains": imported_domains}
 
     @app.post("/api/stores/{domain}/rules", dependencies=[Depends(verify_api_key)])
     async def api_upsert_store_rule(

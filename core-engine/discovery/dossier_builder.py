@@ -208,7 +208,7 @@ class DossierBuilder:
         )
         collected: list[dict[str, str]] = []
         try:
-            pdf_results = await self.finder.search_searxng(
+            pdf_results = await self.finder.search_web(
                 f"{product.name} filetype:pdf datasheet OR manual",
                 limit=4,
                 client=http,
@@ -237,7 +237,7 @@ class DossierBuilder:
                 except (UnsafeURLError, ValueError, Exception) as exc:
                     logger.debug("Skipped PDF source %s: %s", url, exc)
 
-            review_results = await self.finder.search_searxng(
+            review_results = await self.finder.search_web(
                 f"{product.name} independent review long term issues",
                 limit=5,
                 client=http,

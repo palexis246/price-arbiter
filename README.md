@@ -8,6 +8,20 @@ Give it a product name or an EAN/UPC/MPN. It discovers retail listings through a
 
 Tacitus (*Annals* 16.18) dubbed Gaius Petronius Rome's *elegantiae arbiter* (often quoted as *arbiter elegantiae*): Nero considered nothing truly refined unless Petronius had signed off on it. **Price Arbiter** borrows that job description for your wallet. No "40% off" sticker counts as a deal until pure `Decimal` math signs off on shipping, taxes, coupons, and the real 30-day average.
 
+## Screenshots
+
+![Price Arbiter Dashboard Overview](docs/images/dashboard-overview.png)
+
+![Price Arbiter Product Detail Charts](docs/images/product-detail-charts.png)
+
+## Where Price Arbiter Shines (and Where It Doesn't)
+
+Price Arbiter is not meant to replace multi-year marketplace trackers like Keepa, Idealo, or Geizhals on Amazon or major price-comparison catalogs that have official feeds. It is built for the cases those tools miss:
+
+- **Independent and niche shops** (trading cards, audio, PC hardware, hobby supplies) that do not appear in commercial comparison feeds.
+- **Cross-border landed cost** across EU and non-EU stores, factoring in currency conversion, conservative import VAT/duty estimates, and explicit `Ship TBD` / `Int'l ship + fee TBD` warnings instead of fake `0.00` shipping.
+- **Multi-unit break-evens and merchant checkout rules**, such as free-shipping thresholds checked pre- vs. post-discount and coupons blocked on sale prices.
+
 ## Architecture
 
 ```mermaid
@@ -95,6 +109,9 @@ See [`.env.example`](.env.example) for the full list. Key options:
 | `DEFAULT_COUNTRY_CODE` | `IT` | Default ISO-2 destination country. |
 | `DEFAULT_CURRENCY` | `EUR` | Reporting currency for optimization and charts. |
 | `SEARXNG_ENGINES` | `brave,google cse,startpage,mojeek,yahoo` | Comma-separated SearXNG engines queried during discovery. |
+| `SEARCH_PROVIDER` | `auto` | Discovery backend mode: `auto`, `searxng`, `brave`, `serper`, or `hybrid`. `auto` prefers configured official keys and falls back to SearXNG. |
+| `BRAVE_SEARCH_API_KEY` | empty | Optional official Brave Search API key (`X-Subscription-Token`) for more stable discovery than public engines. |
+| `SERPER_API_KEY` | empty | Optional official Serper API key (`X-API-KEY`) for Google search results. |
 | `MAX_CONCURRENT_SCRAPES` | `2` | Global concurrent browser session cap. |
 | `MIN_DOMAIN_DELAY_SEC` / `MAX_DOMAIN_DELAY_SEC` | `20` / `45` | Randomized per-domain delay bounds. |
 | `MIN_DISCOUNT_PERCENT` / `MIN_PRICE_DROP_EUR` | `15.0` / `5.00` | Minimum drop vs. real 30-day average required for alerts. |
@@ -113,14 +130,27 @@ See [`.env.example`](.env.example) for the full list. Key options:
 - `POST /api/products/{id}/offers/manual`: save a user-observed price/shipping/currency (supports `shipping_known`, preserved across refreshes, recorded in price history immediately, and processed through FX, VAT/duty, and coupon math).
 - `DELETE /api/products/{id}/offers/{offer_id}`: remove a single offer from a tracked product.
 - `GET /api/products/{id}/history?days=30`: time series of landed prices and averages.
+- `GET /api/products/{id}/history.csv?days=30`: CSV export of historical price snapshots (formula-injection sanitized).
+- `GET /api/products/{id}/offers.csv`: CSV export of evaluated offers for the product's target quantity.
 - `POST /api/products/{id}/coupons`: attach a store or product coupon rule.
 - `PATCH /api/coupons/{coupon_id}`: update coupon fields or toggle `verified` status.
 - `DELETE /api/coupons/{coupon_id}`: remove a saved coupon rule.
 - `GET /api/products/{id}/dossier` / `POST /api/products/{id}/dossier/rebuild`: technical summary from PDFs and reviews.
 - `GET /api/products/{id}/ask?q=...`: FTS5 search with optional grounded synthesis.
 - `GET /api/stores` / `POST /api/stores/{domain}/rules` / `DELETE /api/stores/{domain}/rules`: per-merchant checkout policy memory.
+- `POST /api/stores/import`: bulk upsert up to 200 merchant checkout rules from JSON.
 - `GET /api/preferences` / `POST /api/preferences`: delivery destination and hard filters.
 - `GET /api/usage`: daily token usage and remaining budget.
+
+### Importing Example Store Rules
+
+A generic starting template using RFC 2606 `.example` domains is included at [`examples/store_rules.example.json`](examples/store_rules.example.json):
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/stores/import \
+  -H "Content-Type: application/json" \
+  -d @examples/store_rules.example.json
+```
 
 ## Security Notes
 

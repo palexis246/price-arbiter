@@ -53,7 +53,8 @@ Set the base URL of your self-hosted backend in your local environment (default 
   }
   ```
   Set `"shipping_known": false` when the user did not confirm shipping cost. Manual entries are preserved during automatic refreshes and still run through FX conversion, VAT/duty estimation, coupons, and optimization.
-- **30-day price history:** `GET /api/products/{id}/history?days=30`
+- **30-day price history (JSON / CSV):** `GET /api/products/{id}/history?days=30` and `GET /api/products/{id}/history.csv?days=30`
+- **Export evaluated offers as CSV:** `GET /api/products/{id}/offers.csv`
 - **Read technical dossier:** `GET /api/products/{id}/dossier`
 - **Rebuild technical dossier:** `POST /api/products/{id}/dossier/rebuild`
 - **Ask technical question over indexed PDFs/reviews:** `GET /api/products/{id}/ask?q=<url-encoded-question>`
@@ -69,6 +70,7 @@ Set the base URL of your self-hosted backend in your local environment (default 
     "notes": "Free shipping threshold applies before coupon discount"
   }
   ```
+- **Bulk import store rules:** `POST /api/stores/import` (JSON array up to 200 items, same schema as above with required `domain`)
 - **Delete a store checkout rule:** `DELETE /api/stores/{domain}/rules`
 - **Read / update delivery & filter preferences:**
   - `GET /api/preferences`

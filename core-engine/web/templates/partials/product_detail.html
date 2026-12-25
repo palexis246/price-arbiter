@@ -114,18 +114,28 @@
       <div class="bg-slate-950 border border-slate-800/90 rounded-xl p-4">
         <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
           <h3 class="text-xs font-mono uppercase tracking-wider text-slate-400">Price History</h3>
-          <div class="inline-flex bg-slate-900 border border-slate-800 rounded-lg p-0.5 text-[11px] font-mono">
-            {% for label, dval in [('7D', 7), ('30D', 30), ('90D', 90), ('ALL', 365)] %}
+          <div class="flex items-center gap-2">
+            <div class="inline-flex bg-slate-900 border border-slate-800 rounded-lg p-0.5 text-[11px] font-mono">
+              {% for label, dval in [('7D', 7), ('30D', 30), ('90D', 90), ('ALL', 365)] %}
+              <button
+                type="button"
+                data-range-btn="{{ product.id }}"
+                data-days="{{ dval }}"
+                onclick="updateHistoryRange({{ product.id }}, {{ dval }})"
+                class="px-2 py-1 rounded-md transition {% if days == dval %}bg-emerald-400 text-slate-950 font-semibold{% else %}text-slate-400 hover:text-slate-100{% endif %}"
+              >
+                {{ label }}
+              </button>
+              {% endfor %}
+            </div>
             <button
               type="button"
-              data-range-btn="{{ product.id }}"
-              data-days="{{ dval }}"
-              onclick="updateHistoryRange({{ product.id }}, {{ dval }})"
-              class="px-2 py-1 rounded-md transition {% if days == dval %}bg-emerald-400 text-slate-950 font-semibold{% else %}text-slate-400 hover:text-slate-100{% endif %}"
+              onclick="downloadCsv(`/api/products/{{ product.id }}/history.csv?days=${window.__historyDays_{{ product.id }} || {{ days }}}`, 'product-{{ product.id }}-history.csv')"
+              class="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 hover:border-emerald-400/50 text-[11px] font-mono text-slate-300 hover:text-emerald-300 transition"
+              title="Export price history as CSV"
             >
-              {{ label }}
+              CSV
             </button>
-            {% endfor %}
           </div>
         </div>
         <div class="h-60 relative">
@@ -167,6 +177,17 @@
     {% endif %}
 
     {% if target_candidates %}
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-[11px] font-mono uppercase tracking-wider text-slate-400">Evaluated Offers</span>
+      <button
+        type="button"
+        onclick="downloadCsv('/api/products/{{ product.id }}/offers.csv', 'product-{{ product.id }}-offers.csv')"
+        class="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 hover:border-emerald-400/50 text-[11px] font-mono text-slate-300 hover:text-emerald-300 transition"
+        title="Export evaluated offers as CSV"
+      >
+        Export CSV
+      </button>
+    </div>
     <div class="overflow-x-auto border border-slate-800 rounded-xl">
       <table class="w-full text-xs font-mono text-left">
         <thead class="bg-slate-950 text-slate-400 border-b border-slate-800">
@@ -629,7 +650,27 @@
     });
   }
 
+  async function downloadCsv(url, filename) {
+    try {
+      const resp = await fetch(url, { headers: authHeaders(false) });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(objUrl);
+      showToast(`Exported ${filename}`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
   async function updateHistoryRange(id, days) {
+    window[`__historyDays_${id}`] = days;
     document.querySelectorAll(`[data-range-btn="${id}"]`).forEach((b) => {
       const active = Number(b.dataset.days) === days;
       b.classList.toggle('bg-emerald-400', active);

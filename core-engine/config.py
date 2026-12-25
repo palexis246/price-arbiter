@@ -27,6 +27,9 @@ class Settings(BaseSettings):
 
     searxng_url: str = "http://searxng:8080"
     searxng_engines: str = "brave,google cse,startpage,mojeek,yahoo"
+    search_provider: str = "auto"
+    brave_search_api_key: str = ""
+    serper_api_key: str = ""
     browserless_ws_url: str = "ws://browserless:3000"
     browserless_token: str = ""
     browserless_stealth: bool = False
@@ -66,6 +69,14 @@ class Settings(BaseSettings):
     def _upper_currency(cls, value: str) -> str:
         return value.strip().upper() or "EUR"
 
+    @field_validator("search_provider")
+    @classmethod
+    def _norm_search_provider(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized in {"auto", "searxng", "brave", "serper", "hybrid"}:
+            return normalized
+        return "auto"
+
     @field_validator("max_concurrent_scrapes")
     @classmethod
     def _min_concurrency(cls, value: int) -> int:
@@ -88,6 +99,33 @@ class Settings(BaseSettings):
     @property
     def llm_enabled(self) -> bool:
         return bool(self.llm_api_key.strip() and self.llm_model.strip())
+
+    @property
+    def active_search_providers(self) -> list[str]:
+        mode = self.search_provider
+        has_brave = bool(self.brave_search_api_key.strip())
+        has_serper = bool(self.serper_api_key.strip())
+        if mode == "searxng":
+            return ["searxng"]
+        if mode == "brave":
+            return ["brave"] if has_brave else []
+        if mode == "serper":
+            return ["serper"] if has_serper else []
+        if mode == "hybrid":
+            providers = ["searxng"]
+            if has_brave:
+                providers.append("brave")
+            if has_serper:
+                providers.append("serper")
+            return providers
+        # mode == "auto": prefer configured official APIs, fall back to SearXNG.
+        providers: list[str] = []
+        if has_brave:
+            providers.append("brave")
+        if has_serper:
+            providers.append("serper")
+        providers.append("searxng")
+        return providers
 
 
 @lru_cache

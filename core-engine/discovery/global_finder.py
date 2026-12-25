@@ -234,6 +234,158 @@ class GlobalFinder:
             if owns_client:
                 await http.aclose()
 
+    async def search_brave(
+        self,
+        query: str,
+        *,
+        limit: int = 12,
+        pageno: int = 1,
+        client: httpx.AsyncClient | None = None,
+    ) -> list[dict[str, str]]:
+        api_key = self.settings.brave_search_api_key.strip()
+        if not api_key:
+            return []
+        owns_client = client is None
+        http = client or httpx.AsyncClient(timeout=15.0)
+        try:
+            resp = await http.get(
+                "https://api.search.brave.com/res/v1/web/search",
+                headers={
+                    "X-Subscription-Token": api_key,
+                    "Accept": "application/json",
+                },
+                params={
+                    "q": query,
+                    "count": min(20, max(1, limit)),
+                    "offset": max(0, pageno - 1),
+                },
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+            results = (payload.get("web") or {}).get("results") or []
+            cleaned: list[dict[str, str]] = []
+            for item in results[:limit]:
+                url = str(item.get("url") or "").strip()
+                if not url:
+                    continue
+                cleaned.append(
+                    {
+                        "url": url,
+                        "title": str(item.get("title") or "").strip()[:300],
+                        "snippet": str(item.get("description") or "").strip()[:400],
+                    }
+                )
+            return cleaned
+        except Exception as exc:
+            logger.warning("Brave Search query failed (%s, p%d): %s", query, pageno, exc)
+            return []
+        finally:
+            if owns_client:
+                await http.aclose()
+
+    async def search_serper(
+        self,
+        query: str,
+        *,
+        limit: int = 12,
+        pageno: int = 1,
+        client: httpx.AsyncClient | None = None,
+    ) -> list[dict[str, str]]:
+        api_key = self.settings.serper_api_key.strip()
+        if not api_key:
+            return []
+        owns_client = client is None
+        http = client or httpx.AsyncClient(timeout=15.0)
+        try:
+            resp = await http.post(
+                "https://google.serper.dev/search",
+                headers={
+                    "X-API-KEY": api_key,
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "q": query,
+                    "num": min(20, max(1, limit)),
+                    "page": max(1, pageno),
+                },
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+            results = payload.get("organic") or []
+            cleaned: list[dict[str, str]] = []
+            for item in results[:limit]:
+                url = str(item.get("link") or "").strip()
+                if not url:
+                    continue
+                cleaned.append(
+                    {
+                        "url": url,
+                        "title": str(item.get("title") or "").strip()[:300],
+                        "snippet": str(item.get("snippet") or "").strip()[:400],
+                    }
+                )
+            return cleaned
+        except Exception as exc:
+            logger.warning("Serper query failed (%s, p%d): %s", query, pageno, exc)
+            return []
+        finally:
+            if owns_client:
+                await http.aclose()
+
+    async def search_web(
+        self,
+        query: str,
+        *,
+        limit: int = 12,
+        pageno: int = 1,
+        client: httpx.AsyncClient | None = None,
+    ) -> list[dict[str, str]]:
+        mode = self.settings.search_provider
+        has_brave = bool(self.settings.brave_search_api_key.strip())
+        has_serper = bool(self.settings.serper_api_key.strip())
+
+        def _dedupe(batches: list[list[dict[str, str]]]) -> list[dict[str, str]]:
+            seen: set[str] = set()
+            merged: list[dict[str, str]] = []
+            for batch in batches:
+                for item in batch:
+                    url = item.get("url", "")
+                    if not url or url in seen:
+                        continue
+                    seen.add(url)
+                    merged.append(item)
+                    if len(merged) >= limit:
+                        return merged
+            return merged
+
+        if mode == "searxng":
+            return await self.search_searxng(query, limit=limit, pageno=pageno, client=client)
+        if mode == "brave":
+            return await self.search_brave(query, limit=limit, pageno=pageno, client=client)
+        if mode == "serper":
+            return await self.search_serper(query, limit=limit, pageno=pageno, client=client)
+        if mode == "hybrid":
+            tasks = [self.search_searxng(query, limit=limit, pageno=pageno, client=client)]
+            if has_brave:
+                tasks.append(self.search_brave(query, limit=limit, pageno=pageno, client=client))
+            if has_serper:
+                tasks.append(self.search_serper(query, limit=limit, pageno=pageno, client=client))
+            batches = await asyncio.gather(*tasks)
+            return _dedupe(list(batches))
+
+        # mode == "auto": prefer configured official APIs, fall back to SearXNG if empty/unset.
+        official_tasks = []
+        if has_brave:
+            official_tasks.append(self.search_brave(query, limit=limit, pageno=pageno, client=client))
+        if has_serper:
+            official_tasks.append(self.search_serper(query, limit=limit, pageno=pageno, client=client))
+        if official_tasks:
+            batches = await asyncio.gather(*official_tasks)
+            merged = _dedupe(list(batches))
+            if merged:
+                return merged
+        return await self.search_searxng(query, limit=limit, pageno=pageno, client=client)
+
     def build_queries(self, product: Product, country_code: str) -> list[str]:
         base = _clean_query_text(product.name)
         cc = country_code.strip().upper()
@@ -303,7 +455,7 @@ class GlobalFinder:
 
         async def _run_search(query: str, pageno: int) -> list[dict[str, str]]:
             async with sem:
-                return await self.search_searxng(query, limit=30, pageno=pageno, client=client)
+                return await self.search_web(query, limit=30, pageno=pageno, client=client)
 
         round1_batches = await asyncio.gather(*(_run_search(q, pg) for q, pg in search_tasks))
 

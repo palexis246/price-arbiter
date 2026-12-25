@@ -653,3 +653,103 @@ def test_confidence_tiers_language_detection_stale_and_cross_border_warning():
     assert "language_disallowed:DE" in res_filtered.excluded_offers["https://de.de/p"]
     assert "https://fr.fr/p" in res_filtered.excluded_offers
     assert any(c.domain == "us.com" for c in res_filtered.candidates)
+
+
+async def test_search_providers_brave_serper_hybrid_and_auto_fallback():
+    from discovery.global_finder import GlobalFinder
+
+    def _mock_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.search.brave.com" in url:
+            assert request.headers.get("X-Subscription-Token") == "brave-key"
+            return httpx.Response(
+                200,
+                json={
+                    "web": {
+                        "results": [
+                            {
+                                "url": "https://brave-shop.example/item",
+                                "title": "Brave Item",
+                                "description": "19.99 EUR",
+                            }
+                        ]
+                    }
+                },
+            )
+        if "google.serper.dev" in url:
+            assert request.headers.get("X-API-KEY") == "serper-key"
+            return httpx.Response(
+                200,
+                json={
+                    "organic": [
+                        {
+                            "link": "https://serper-shop.example/item",
+                            "title": "Serper Item",
+                            "snippet": "21.00 EUR",
+                        },
+                        {
+                            "link": "https://brave-shop.example/item",
+                            "title": "Duplicate",
+                            "snippet": "",
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "url": "https://searxng-shop.example/item",
+                        "title": "SearXNG Item",
+                        "content": "22.00 EUR",
+                    }
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_mock_handler)) as client:
+        # Hybrid merges SearXNG + Brave + Serper and deduplicates URLs
+        hybrid_cfg = Settings(
+            search_provider="hybrid",
+            brave_search_api_key="brave-key",
+            serper_api_key="serper-key",
+        )
+        assert hybrid_cfg.active_search_providers == ["searxng", "brave", "serper"]
+        hybrid_res = await GlobalFinder(hybrid_cfg).search_web("widget", limit=10, client=client)
+        assert [r["url"] for r in hybrid_res] == [
+            "https://searxng-shop.example/item",
+            "https://brave-shop.example/item",
+            "https://serper-shop.example/item",
+        ]
+
+        # Brave-only mode
+        brave_cfg = Settings(search_provider="brave", brave_search_api_key="brave-key")
+        brave_res = await GlobalFinder(brave_cfg).search_web("widget", limit=5, client=client)
+        assert [r["url"] for r in brave_res] == ["https://brave-shop.example/item"]
+
+        # Serper-only mode
+        serper_cfg = Settings(search_provider="serper", serper_api_key="serper-key")
+        serper_res = await GlobalFinder(serper_cfg).search_web("widget", limit=5, client=client)
+        assert [r["url"] for r in serper_res] == [
+            "https://serper-shop.example/item",
+            "https://brave-shop.example/item",
+        ]
+
+    # Auto mode falls back to SearXNG if official API fails
+    def _failing_brave(request: httpx.Request) -> httpx.Response:
+        if "api.search.brave.com" in str(request.url):
+            return httpx.Response(503, json={"error": "rate_limited"})
+        return httpx.Response(
+            200,
+            json={"results": [{"url": "https://fallback.example/item", "title": "Fallback", "content": ""}]},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_failing_brave)) as client:
+        auto_cfg = Settings(search_provider="auto", brave_search_api_key="brave-key")
+        assert auto_cfg.active_search_providers == ["brave", "searxng"]
+        auto_res = await GlobalFinder(auto_cfg).search_web("widget", limit=5, client=client)
+        assert [r["url"] for r in auto_res] == ["https://fallback.example/item"]
+
+    # Invalid provider string normalizes safely to auto
+    assert Settings(search_provider="bogus").search_provider == "auto"

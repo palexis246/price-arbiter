@@ -18,5 +18,10 @@ jobs:
           cache-dependency-path: core-engine/requirements-dev.txt
       - name: Install dependencies
         run: pip install -r core-engine/requirements-dev.txt
+      - name: Validate JSON configs and examples
+        run: |
+          python -m json.tool integrations/chrome-extension/manifest.json > /dev/null
+          python -m json.tool integrations/chrome-extension/manifest.firefox.json > /dev/null
+          python -m json.tool examples/store_rules.example.json > /dev/null
       - name: Run pytest
         run: pytest

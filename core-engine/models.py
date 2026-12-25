@@ -306,6 +306,10 @@ class StoreRuleUpdateRequest(BaseModel):
         return value.strip().upper() if value and value.strip() else None
 
 
+class StoreRuleImportItem(StoreRuleUpdateRequest):
+    domain: str = PydanticField(min_length=3, max_length=255)
+
+
 class PreferencesUpdateRequest(BaseModel):
     postal_code: str | None = PydanticField(default=None, max_length=24)
     country_code: str | None = PydanticField(default=None, max_length=8)

@@ -1,0 +1,57 @@
+[
+  {
+    "domain": "eu-hobby.example",
+    "ships_from_country": "EU",
+    "vat_included": true,
+    "coupons_stackable_with_sales": false,
+    "free_shipping_applies_pre_discount": true,
+    "payment_methods": ["paypal", "card"],
+    "default_courier": "DHL",
+    "typical_delivery_days": 4,
+    "notes": "Intra-EU merchant, prices include VAT, free shipping threshold checked before coupon."
+  },
+  {
+    "domain": "uk-collectibles.example",
+    "ships_from_country": "GB",
+    "vat_included": false,
+    "coupons_stackable_with_sales": false,
+    "free_shipping_applies_pre_discount": false,
+    "payment_methods": ["paypal", "card"],
+    "default_courier": "Royal Mail",
+    "typical_delivery_days": 9,
+    "notes": "Non-EU origin without IOSS; destination import VAT applies on arrival."
+  },
+  {
+    "domain": "us-boutique.example",
+    "ships_from_country": "US",
+    "vat_included": false,
+    "coupons_stackable_with_sales": true,
+    "free_shipping_applies_pre_discount": false,
+    "payment_methods": ["card", "apple_pay"],
+    "default_courier": "UPS",
+    "typical_delivery_days": 12,
+    "notes": "Sales tax excluded; expect international shipping and carrier clearance fees."
+  },
+  {
+    "domain": "de-hardware.example",
+    "ships_from_country": "DE",
+    "vat_included": true,
+    "coupons_stackable_with_sales": false,
+    "free_shipping_applies_pre_discount": true,
+    "payment_methods": ["paypal", "card", "klarna"],
+    "default_courier": "DHL",
+    "typical_delivery_days": 3,
+    "notes": "German merchant shipping across EU with standard 19% VAT included."
+  },
+  {
+    "domain": "jp-imports.example",
+    "ships_from_country": "JP",
+    "vat_included": false,
+    "coupons_stackable_with_sales": false,
+    "free_shipping_applies_pre_discount": false,
+    "payment_methods": ["paypal", "card"],
+    "default_courier": "EMS",
+    "typical_delivery_days": 14,
+    "notes": "Cross-border non-EU shipment; duty applies above EU exemption threshold."
+  }
+]
