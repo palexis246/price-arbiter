@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     telegram_chat_id: str = ""
 
     searxng_url: str = "http://searxng:8080"
+    searxng_engines: str = "brave,google cse,startpage,mojeek,yahoo"
     browserless_ws_url: str = "ws://browserless:3000"
     browserless_token: str = ""
     browserless_stealth: bool = False

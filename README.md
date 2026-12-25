@@ -90,6 +90,7 @@ See [`.env.example`](.env.example) for the full list. Key options:
 | `DEFAULT_POSTAL_CODE` | `16121` | Default delivery postal code (overridable per product or in UI). |
 | `DEFAULT_COUNTRY_CODE` | `IT` | Default ISO-2 destination country. |
 | `DEFAULT_CURRENCY` | `EUR` | Reporting currency for optimization and charts. |
+| `SEARXNG_ENGINES` | `brave,google cse,startpage,mojeek,yahoo` | Comma-separated SearXNG engines queried during discovery. |
 | `MAX_CONCURRENT_SCRAPES` | `2` | Global concurrent browser session cap. |
 | `MIN_DOMAIN_DELAY_SEC` / `MAX_DOMAIN_DELAY_SEC` | `20` / `45` | Randomized per-domain delay bounds. |
 | `MIN_DISCOUNT_PERCENT` / `MIN_PRICE_DROP_EUR` | `15.0` / `5.00` | Minimum drop vs. real 30-day average required for alerts. |

@@ -30,6 +30,13 @@ EXCLUDED_HOST_SUFFIXES: tuple[str, ...] = (
     "x.com",
     "linkedin.com",
     "quora.com",
+    "fandom.com",
+    "yugipedia.com",
+    "cardcluster.com",
+    "tcgrate.com",
+    "tcgindex.io",
+    "cardstand.app",
+    "yugioh-card.com",
 )
 
 _TOKEN_RE = re.compile(r"[a-z0-9]{2,}", re.IGNORECASE)
@@ -106,10 +113,10 @@ class GlobalFinder:
         http = client or httpx.AsyncClient(timeout=15.0)
         try:
             endpoint = f"{self.settings.searxng_url.rstrip('/')}/search"
-            resp = await http.get(
-                endpoint,
-                params={"q": query, "format": "json", "categories": "general"},
-            )
+            params: dict[str, str] = {"q": query, "format": "json", "categories": "general"}
+            if self.settings.searxng_engines.strip():
+                params["engines"] = self.settings.searxng_engines.strip()
+            resp = await http.get(endpoint, params=params)
             resp.raise_for_status()
             payload = resp.json()
             results = payload.get("results", [])
@@ -174,15 +181,20 @@ class GlobalFinder:
         seen_urls: set[str] = set()
         candidates: list[dict[str, str]] = []
         for q in queries:
-            items = await self.search_searxng(q, limit=20, client=client)
+            items = await self.search_searxng(q, limit=30, client=client)
             for item in items:
-                url = item["url"]
-                if url in seen_urls:
+                raw_url = item["url"]
+                # Normalize tracking query parameters so identical pages are deduplicated.
+                parsed = urlparse(raw_url)
+                canonical = f"{parsed.scheme}://{parsed.netloc}{parsed.path}" if parsed.query and "ref" in parsed.query.lower() else raw_url
+                if canonical in seen_urls:
                     continue
-                if not _is_candidate_url_valid(url, preferences.blocked_domains or []):
+                if not _is_candidate_url_valid(canonical, preferences.blocked_domains or []):
                     continue
-                seen_urls.add(url)
-                candidates.append(item)
+                seen_urls.add(canonical)
+                entry = dict(item)
+                entry["url"] = canonical
+                candidates.append(entry)
 
         if not candidates:
             return []

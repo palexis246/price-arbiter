@@ -34,6 +34,8 @@ _BOT_WALL_MARKERS: tuple[str, ...] = (
     "enable javascript and cookies to continue",
     "just a moment...",
     "attention required! | cloudflare",
+    "ci siamo quasi…",
+    "cf-turnstile",
 )
 
 
@@ -112,11 +114,11 @@ class OfferScraper:
                 browser = await p.chromium.connect_over_cdp(self.settings.browserless_endpoint)
                 context = None
                 try:
+                    # Preserve Browserless Chromium's native User-Agent and client hints
+                    # so TLS/JS/header fingerprints remain consistent.
                     context = await browser.new_context(
-                        user_agent=profile.user_agent,
                         locale=profile.accept_language.split(",")[0],
                         viewport={"width": profile.viewport_width, "height": profile.viewport_height},
-                        extra_http_headers=profile.as_headers(),
                     )
                     page = await context.new_page()
 
@@ -134,9 +136,25 @@ class OfferScraper:
                         logger.warning("Domain %s returned HTTP %d; backing off for %.1fs", domain, status, delay)
                         return "", status
 
+                    try:
+                        await page.wait_for_load_state("networkidle", timeout=6_000)
+                    except Exception:
+                        await page.wait_for_timeout(1_500)
+
                     await dismiss_cookie_banners(page)
                     await apply_destination_localization(page, postal_code, country_code)
-                    html = await page.content()
+
+                    html = ""
+                    for attempt in range(2):
+                        try:
+                            html = await page.content()
+                            break
+                        except Exception:
+                            if attempt == 0:
+                                await page.wait_for_timeout(1_500)
+                            else:
+                                raise
+
                     await self.rate_limiter.record_success(domain)
                     return html[: self.settings.max_html_bytes], status
                 finally:
@@ -216,7 +234,10 @@ class OfferScraper:
                     country_code=country_code,
                 )
                 if status in {403, 429} or not html:
-                    offer.last_error = f"http_{status}" if status else "empty_response"
+                    if status == 403:
+                        offer.last_error = "bot_challenge_blocked"
+                    else:
+                        offer.last_error = f"http_{status}" if status else "empty_response"
                     offer.last_checked_at = now
                     offer.updated_at = now
                     session.add(offer)

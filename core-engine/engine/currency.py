@@ -76,6 +76,21 @@ FALLBACK_RATES_FROM_EUR: dict[str, Decimal] = {
     "KRW": Decimal("1490.0"),
     "MXN": Decimal("21.30"),
     "NOK": Decimal("11.75"),
+    "CLP": Decimal("995.0"),
+    "BRL": Decimal("6.15"),
+    "ARS": Decimal("1150.0"),
+    "COP": Decimal("4450.0"),
+    "PEN": Decimal("4.05"),
+    "SGD": Decimal("1.45"),
+    "NZD": Decimal("1.80"),
+    "TRY": Decimal("37.50"),
+    "ZAR": Decimal("19.80"),
+    "TWD": Decimal("35.0"),
+    "THB": Decimal("37.0"),
+    "MYR": Decimal("4.80"),
+    "IDR": Decimal("17200.0"),
+    "INR": Decimal("91.0"),
+    "PHP": Decimal("63.0"),
 }
 
 DOMAIN_ORIGIN_COUNTRY: tuple[tuple[str, str], ...] = (
@@ -83,6 +98,9 @@ DOMAIN_ORIGIN_COUNTRY: tuple[tuple[str, str], ...] = (
     (".uk", "GB"),
     (".com.mx", "MX"),
     (".mx", "MX"),
+    (".cl", "CL"),
+    (".com.br", "BR"),
+    (".br", "BR"),
     (".ch", "CH"),
     (".jp", "JP"),
     (".co.jp", "JP"),
@@ -117,6 +135,11 @@ DOMAIN_ORIGIN_COUNTRY: tuple[tuple[str, str], ...] = (
 
 CURRENCY_ORIGIN_COUNTRY: dict[str, str] = {
     "MXN": "MX",
+    "CLP": "CL",
+    "BRL": "BR",
+    "ARS": "AR",
+    "COP": "CO",
+    "PEN": "PE",
     "GBP": "GB",
     "CHF": "CH",
     "JPY": "JP",

@@ -98,8 +98,9 @@ _FREE_SHIP_RE = re.compile(
 )
 
 _DEPOSIT_RE = re.compile(
-    r"\b(?:aparta con|liquida al entregar|deposit only|partial deposit|down payment|"
-    r"reservation fee|booking fee|acconto|caparra|anzahlung|acompte)\b",
+    r"\b(?:aparta con|apartado|liquida(?:r|s)?\s+(?:al|cuando|en)|anticipo|"
+    r"saldo restante|pago inicial|deposit only|partial deposit|pre-?order deposit|"
+    r"down payment|reservation fee|booking fee|acconto|caparra|anzahlung|acompte)\b",
     re.IGNORECASE,
 )
 
@@ -299,7 +300,8 @@ def extract_json_ld_offer(html: str, url: str, domain: str, fallback_currency: s
                 condition = _map_condition(str(off.get("itemCondition", "") or node.get("itemCondition", "")))
                 title = str(node.get("name") or "").strip()
                 desc = str(node.get("description") or "").strip()
-                is_deposit = bool(_DEPOSIT_RE.search(f"{title} {desc}"))
+                page_text_sample = soup.get_text(" ", strip=True)[:6000]
+                is_deposit = bool(_DEPOSIT_RE.search(f"{title} {desc} {page_text_sample}"))
                 return RawOfferData(
                     url=url,
                     domain=domain,
@@ -337,6 +339,24 @@ def extract_meta_or_dom_offer(html: str, url: str, domain: str, fallback_currenc
         if item_price:
             raw_price = item_price.get_text(strip=True)
 
+    # Scoped storefront DOM selectors (Amazon buy-box / common shop templates)
+    if not raw_price:
+        for sel in (
+            "#corePriceDisplay_desktop_feature_div .a-offscreen",
+            "#corePrice_feature_div .a-offscreen",
+            "#apex_desktop .a-price .a-offscreen",
+            "#centerCol .a-price .a-offscreen",
+            "#ppd .a-price .a-offscreen",
+            "[data-testid='price']",
+            ".product-price",
+        ):
+            el = soup.select_one(sel)
+            if el:
+                candidate = el.get("content") or el.get_text(strip=True)
+                if candidate and parse_price_decimal(candidate):
+                    raw_price = str(candidate).strip()
+                    break
+
     price = parse_price_decimal(raw_price)
     if price is None or price <= ZERO:
         return None
@@ -349,7 +369,16 @@ def extract_meta_or_dom_offer(html: str, url: str, domain: str, fallback_currenc
     currency = detect_currency(raw_currency, domain, fallback_currency)
     title = _meta("og:title", "twitter:title") or (soup.title.get_text(strip=True) if soup.title else domain)
 
+    avail_el = soup.select_one("#availability")
+    avail_text = avail_el.get_text(" ", strip=True).lower() if avail_el else ""
+    in_stock = not any(
+        tok in avail_text
+        for tok in ("non disponibile", "currently unavailable", "out of stock", "ausverkauft", "rupture de stock", "agotado")
+    )
+
     hints = detect_store_hints(html, domain)
+    page_text_sample = soup.get_text(" ", strip=True)[:6000]
+    is_deposit = bool(_DEPOSIT_RE.search(f"{title} {page_text_sample}"))
     return RawOfferData(
         url=url,
         domain=domain,
@@ -357,10 +386,12 @@ def extract_meta_or_dom_offer(html: str, url: str, domain: str, fallback_currenc
         unit_price=price,
         currency=currency,
         free_shipping_threshold=hints.get("free_shipping_threshold"),
+        in_stock=in_stock,
         payment_methods=hints.get("payment_methods", []),
         vat_included=hints.get("vat_included"),
+        is_deposit=is_deposit,
         extraction_method="meta_template",
-        store_notes=hints.get("notes", ""),
+        store_notes="partial_deposit_detected" if is_deposit else hints.get("notes", ""),
     )
 
 

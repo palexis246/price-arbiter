@@ -364,3 +364,35 @@ def test_origin_inference_deposit_detection_and_eu_queries(session):
     )
     err_res = optimize_offers([err_offer], [], {}, _prefs(), max_extra_qty=0)
     assert "http_403" in err_res.excluded_offers["https://waf.example/item"]
+
+    # Spanish deposit keywords ('anticipo' / 'liquida') in page body are detected
+    carton_html = """
+    <html><head><script type="application/ld+json">
+    {"@type":"Product","name":"Structure Deck","offers":{"@type":"Offer","price":"150.00","priceCurrency":"MXN"}}
+    </script></head><body><p>Preventa: anticipo de $150 y liquida al llegar.</p></body></html>
+    """
+    carton_raw = extract_json_ld_offer(carton_html, "https://carton.com/products/deck", "carton.com")
+    assert carton_raw is not None
+    assert carton_raw.is_deposit is True
+
+    # Scoped Amazon DOM price and availability parsing (zero LLM tokens)
+    from scrapers.store_templates import extract_meta_or_dom_offer
+
+    amz_html = """
+    <html><head><title>Deck XYZ</title></head><body>
+      <div id="ppd">
+        <span class="a-price"><span class="a-offscreen">21,56€</span></span>
+        <div id="availability">Non disponibile.</div>
+      </div>
+    </body></html>
+    """
+    amz_raw = extract_meta_or_dom_offer(amz_html, "https://www.amazon.it/dp/B0000", "amazon.it")
+    assert amz_raw is not None
+    assert amz_raw.unit_price == Decimal("21.56")
+    assert amz_raw.currency == "EUR"
+    assert amz_raw.in_stock is False
+
+    # CLP fallback conversion supported
+    from engine.currency import FALLBACK_RATES_FROM_EUR
+
+    assert compute_cross_rate("CLP", "EUR", FALLBACK_RATES_FROM_EUR) > Decimal("0")
