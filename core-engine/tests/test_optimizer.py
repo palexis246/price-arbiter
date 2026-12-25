@@ -327,3 +327,18 @@ def test_origin_inference_deposit_detection_and_eu_queries(session):
     assert any("kaufen preis" in q for q in queries)
     assert any("acheter prix" in q for q in queries)
     assert any("comprar precio" in q for q in queries)
+
+    # English words ending in 'ht' (e.g. 'light', 'weight', 'right') must not flag VAT excluded
+    from scrapers.store_templates import detect_store_hints
+
+    hints = detect_store_hints("<html><body>Light weight box, right at your door tonight!</body></html>", "shop.eu")
+    assert hints["vat_included"] is None
+
+    excl_hints = detect_store_hints("<html><body>Price: 20 EUR excl. VAT</body></html>", "shop.eu")
+    assert excl_hints["vat_included"] is False
+
+    # Generic category URLs are rejected in discovery
+    from discovery.global_finder import _is_candidate_url_valid
+
+    assert _is_candidate_url_valid("https://games-island.eu/en/c/Yu-Gi-Oh", []) is False
+    assert _is_candidate_url_valid("https://games-island.eu/YuGiOh-Structure-Deck-Hero-Force-Englisch-All-Foil-Edition", []) is True

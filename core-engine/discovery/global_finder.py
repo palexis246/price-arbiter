@@ -33,6 +33,12 @@ EXCLUDED_HOST_SUFFIXES: tuple[str, ...] = (
 _TOKEN_RE = re.compile(r"[a-z0-9]{2,}", re.IGNORECASE)
 
 
+_NON_PRODUCT_PATH_RE = re.compile(
+    r"(?:/collections/?$|/categories?/?$|/category/|/c/[^/]+/?$|/search\b|/s\?k=|/blogs?/|/news/|/discover/)",
+    re.IGNORECASE,
+)
+
+
 def _is_candidate_url_valid(url: str, blocked_domains: list[str]) -> bool:
     try:
         validate_remote_url(url, resolve_dns=False)
@@ -41,6 +47,8 @@ def _is_candidate_url_valid(url: str, blocked_domains: list[str]) -> bool:
 
     lower_url = url.lower()
     if lower_url.endswith(".pdf"):
+        return False
+    if _NON_PRODUCT_PATH_RE.search(lower_url):
         return False
 
     domain = extract_domain(url)
@@ -164,6 +172,9 @@ class GlobalFinder:
 
         if not candidates:
             return []
+
+        # Prioritize candidates matching more product tokens before capping the matcher input.
+        candidates.sort(key=lambda item: _deterministic_match_score(product, item), reverse=True)
 
         matched_urls: list[str] = []
         if self.llm_client.enabled:

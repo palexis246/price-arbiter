@@ -108,6 +108,16 @@ _IOSS_RE = re.compile(
     re.IGNORECASE,
 )
 
+_VAT_EXCLUDED_RE = re.compile(
+    r"\b(?:excl\.?\s*vat|excluding\s+vat|iva\s+esclusa|esclusa\s+iva|zzgl\.?\s*mwst\.?|hors\s+taxes?|prix\s+ht)\b",
+    re.IGNORECASE,
+)
+
+_VAT_INCLUDED_RE = re.compile(
+    r"\b(?:incl\.?\s*vat|including\s+vat|iva\s+inclusa|inclusa\s+iva|inkl\.?\s*mwst\.?|toutes?\s+taxes?\s+comprises?)\b",
+    re.IGNORECASE,
+)
+
 
 @dataclass
 class RawOfferData:
@@ -369,9 +379,9 @@ def detect_store_hints(html: str, domain: str) -> dict[str, Any]:
     vat_included: bool | None = None
     if _IOSS_RE.search(text):
         vat_included = True
-    elif any(p in lowered for p in ("excl. vat", "iva esclusa", "zzgl. mwst", "ht ")):
+    elif _VAT_EXCLUDED_RE.search(text):
         vat_included = False
-    elif any(p in lowered for p in ("incl. vat", "iva inclusa", "inkl. mwst", "ttc")):
+    elif _VAT_INCLUDED_RE.search(text):
         vat_included = True
 
     threshold: Decimal | None = None
