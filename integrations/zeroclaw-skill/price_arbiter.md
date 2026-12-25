@@ -29,7 +29,7 @@ Set the base URL of your self-hosted backend in your local environment (default 
   ```
 - **List tracked products & best landed prices:** `GET /api/products/summary`
 - **Force refresh for one product:** `POST /api/products/{id}/refresh?discover=false&background=false`
-  Set `discover=true` to run a fresh SearXNG discovery pass before scraping, and `background=true` to queue asynchronously and return immediately.
+  Set `discover=true` to run a fresh SearXNG discovery pass before scraping, and `background=true` to queue asynchronously and return immediately. When `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are set, the backend automatically sends a one-shot Telegram discovery summary (best offer, `ship TBD` when unconfirmed, identifier, and `bot_challenge_blocked` links) when initial discovery completes for a newly tracked product.
 - **Inspect all evaluated offers & exclusions:** `GET /api/products/{id}/offers`
 - **Add a direct store URL (scrape automatically):** `POST /api/products/{id}/offers`
   Body:

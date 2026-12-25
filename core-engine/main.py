@@ -23,7 +23,12 @@ from database import create_sqlite_engine, init_db
 from discovery.dossier_builder import DossierBuilder
 from discovery.global_finder import GlobalFinder
 from discovery.normalizer import deterministic_normalize_name, normalize_product_name, validate_gtin
-from engine.alert_rules import compute_price_stats, evaluate_alert, send_telegram_alert
+from engine.alert_rules import (
+    compute_price_stats,
+    evaluate_alert,
+    send_discovery_summary_telegram,
+    send_telegram_alert,
+)
 from engine.currency import CurrencyService
 from engine.optimizer import optimize_offers
 from models import (
@@ -319,6 +324,7 @@ async def refresh_product_pipeline(
                 product = session.get(Product, product_id)
                 if product is None or not product.active:
                     return {"status": "missing", "product_id": product_id}
+                was_pending = product.last_scraped_at is None
                 prefs = get_or_create_preferences(session, services.settings)
                 postal_code = product.postal_code_override or prefs.postal_code
                 country_code = product.country_code_override or prefs.country_code
@@ -411,6 +417,7 @@ async def refresh_product_pipeline(
                 opt = _compute_product_optimization(session, product, prefs, services)
                 alert_eval = None
                 notified = False
+                discovery_notified = False
                 if opt.best_for_target_qty is not None:
                     best = opt.best_for_target_qty
                     prior_snapshots = session.exec(
@@ -454,6 +461,29 @@ async def refresh_product_pipeline(
                         )
                     session.commit()
 
+                if run_discovery and was_pending:
+                    priced_count = sum(
+                        1
+                        for o in refreshed_offers
+                        if (o.converted_unit_price > ZERO or o.unit_price > ZERO)
+                    )
+                    blocked_urls = [
+                        o.url for o in refreshed_offers if o.last_error == "bot_challenge_blocked"
+                    ]
+                    discovery_notified = await send_discovery_summary_telegram(
+                        product_id=product_id,
+                        product_name=product.name,
+                        identifier=product.identifier,
+                        postal_code=postal_code,
+                        country_code=country_code,
+                        target_qty=product.target_qty,
+                        priced_count=priced_count,
+                        total_offers=total_offers,
+                        best_offer=opt.best_for_target_qty,
+                        blocked_urls=blocked_urls,
+                        settings=services.settings,
+                    )
+
                 return {
                     "status": "completed",
                     "product_id": product_id,
@@ -461,6 +491,7 @@ async def refresh_product_pipeline(
                     "best_offer": opt.best_for_target_qty.model_dump(mode="json") if opt.best_for_target_qty else None,
                     "alert": alert_eval.model_dump(mode="json") if alert_eval else None,
                     "notified_telegram": notified,
+                    "discovery_notified_telegram": discovery_notified,
                 }
         finally:
             services.active_refreshes.discard(product_id)

@@ -208,3 +208,76 @@ async def send_telegram_alert(
     finally:
         if owns_client:
             await http.aclose()
+
+
+async def send_discovery_summary_telegram(
+    *,
+    product_id: int,
+    product_name: str,
+    identifier: str | None,
+    postal_code: str,
+    country_code: str,
+    target_qty: int,
+    priced_count: int,
+    total_offers: int,
+    best_offer: OptimizationCandidate | None,
+    blocked_urls: list[str],
+    settings: Settings,
+    client: httpx.AsyncClient | None = None,
+) -> bool:
+    """Send a one-shot Telegram summary when initial product discovery completes."""
+    if not settings.telegram_enabled:
+        return False
+
+    lines = [
+        f"<b>Discovery Complete (#{product_id})</b>",
+        f"Product: {html.escape(product_name)}",
+    ]
+    meta = f"Dest: {html.escape(postal_code)}/{html.escape(country_code)} | Qty: {target_qty}"
+    if identifier:
+        meta += f" | ID: <code>{html.escape(identifier)}</code>"
+    lines.append(meta)
+    lines.append(f"Offers priced: {priced_count}/{total_offers}")
+
+    if best_offer is not None:
+        ship_txt = (
+            f"ship {best_offer.shipping_cost}"
+            if best_offer.shipping_known
+            else "ship TBD"
+        )
+        safe_url = html.escape(best_offer.url, quote=True)
+        lines.append(
+            f"Best: <b>{best_offer.total_cost} {html.escape(best_offer.currency)}</b> "
+            f'on <a href="{safe_url}">{html.escape(best_offer.domain)}</a> ({ship_txt})'
+        )
+        if "price_outlier_check_variant" in best_offer.notes:
+            lines.append("Warning: price outlier, verify single-unit variant.")
+    else:
+        lines.append("Best: no eligible offers yet.")
+
+    if blocked_urls:
+        lines.append(f"\nManual check needed ({len(blocked_urls)} blocked):")
+        for url in blocked_urls[:6]:
+            safe_u = html.escape(url, quote=True)
+            lines.append(f'- <a href="{safe_u}">{html.escape(url)}</a>')
+
+    api_url = f"https://api.telegram.org/bot{settings.telegram_bot_token.strip()}/sendMessage"
+    payload = {
+        "chat_id": settings.telegram_chat_id.strip(),
+        "text": "\n".join(lines),
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+
+    owns_client = client is None
+    http = client or httpx.AsyncClient(timeout=15.0)
+    try:
+        resp = await http.post(api_url, json=payload)
+        resp.raise_for_status()
+        return True
+    except Exception as exc:
+        logger.warning("Telegram discovery summary failed: %s", exc)
+        return False
+    finally:
+        if owns_client:
+            await http.aclose()

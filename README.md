@@ -99,7 +99,7 @@ See [`.env.example`](.env.example) for the full list. Key options:
 | `MIN_DOMAIN_DELAY_SEC` / `MAX_DOMAIN_DELAY_SEC` | `20` / `45` | Randomized per-domain delay bounds. |
 | `MIN_DISCOUNT_PERCENT` / `MIN_PRICE_DROP_EUR` | `15.0` / `5.00` | Minimum drop vs. real 30-day average required for alerts. |
 | `ALERT_COOLDOWN_HOURS` | `24` | Anti-spam cooldown per `(product, domain)` unless price drops further. |
-| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | empty | Both must be set to enable Telegram notifications. |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | empty | Both must be set to enable Telegram notifications (verified price drops plus initial discovery summary with `ship TBD` and `bot_challenge_blocked` links). |
 
 ## API Overview
 

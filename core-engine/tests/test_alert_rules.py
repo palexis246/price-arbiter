@@ -6,7 +6,12 @@ from decimal import Decimal
 import httpx
 
 from config import Settings
-from engine.alert_rules import compute_price_stats, evaluate_alert, send_telegram_alert
+from engine.alert_rules import (
+    compute_price_stats,
+    evaluate_alert,
+    send_discovery_summary_telegram,
+    send_telegram_alert,
+)
 from models import AlertLog, OptimizationCandidate, PriceSnapshot
 
 
@@ -108,3 +113,55 @@ async def test_telegram_notification_optional_and_mocked():
     assert "bot123:ABC/sendMessage" in captured["url"]
     assert "&lt;Item&gt;" in captured["body"]
     assert "SAVE5" in captured["body"]
+
+
+async def test_discovery_summary_telegram_mocked():
+    cfg_off = Settings(telegram_bot_token="", telegram_chat_id="")
+    assert (
+        await send_discovery_summary_telegram(
+            product_id=1,
+            product_name="Deck <Hero>",
+            identifier="4012927176450",
+            postal_code="16121",
+            country_code="IT",
+            target_qty=3,
+            priced_count=3,
+            total_offers=8,
+            best_offer=_candidate("60.00", domain="phoenix-feather.eu"),
+            blocked_urls=["https://blocked.example/item"],
+            settings=cfg_off,
+        )
+        is False
+    )
+
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["body"] = request.read().decode("utf-8")
+        return httpx.Response(200, json={"ok": True})
+
+    cfg_on = Settings(telegram_bot_token="123:ABC", telegram_chat_id="999")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        sent = await send_discovery_summary_telegram(
+            product_id=1,
+            product_name="Deck <Hero>",
+            identifier="4012927176450",
+            postal_code="16121",
+            country_code="IT",
+            target_qty=3,
+            priced_count=3,
+            total_offers=8,
+            best_offer=_candidate("60.00", domain="phoenix-feather.eu"),
+            blocked_urls=["https://blocked.example/item"],
+            settings=cfg_on,
+            client=client,
+        )
+
+    assert sent is True
+    assert "bot123:ABC/sendMessage" in captured["url"]
+    assert "Discovery Complete (#1)" in captured["body"]
+    assert "&lt;Hero&gt;" in captured["body"]
+    assert "4012927176450" in captured["body"]
+    assert "ship TBD" in captured["body"]
+    assert "https://blocked.example/item" in captured["body"]
