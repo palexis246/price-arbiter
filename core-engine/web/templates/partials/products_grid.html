@@ -26,8 +26,14 @@
         {% endif %}
       </div>
       {% else %}
-      <div class="text-xs font-mono text-slate-500 px-2 py-1 rounded bg-slate-950 border border-slate-800">
+      <div class="text-xs font-mono px-2 py-1 rounded bg-slate-950 border {% if p.is_pending %}border-amber-700/60 text-amber-300{% else %}border-slate-800 text-slate-400{% endif %}">
+        {% if p.is_pending %}
+        Discovering...
+        {% elif p.offers_count > 0 and p.priced_count == 0 %}
+        No prices yet ({{ p.failed_count }} failed)
+        {% else %}
         Pending data
+        {% endif %}
       </div>
       {% endif %}
     </div>
@@ -80,4 +86,7 @@
   </div>
 </article>
 {% endfor %}
+{% if products | selectattr('is_pending') | list %}
+<div hx-get="/partials/products" hx-trigger="every 5s" hx-target="#products-grid" hx-swap="innerHTML" class="hidden"></div>
+{% endif %}
 {% endif %}

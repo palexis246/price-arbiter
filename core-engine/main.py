@@ -191,7 +191,13 @@ def _product_summary_item(
     ).all()
     stats = compute_price_stats(snapshots, window_days=30)
     dossier = session.exec(select(ProductDossier).where(ProductDossier.product_id == product.id)).first()
-    offers_count = len(session.exec(select(Offer.id).where(Offer.product_id == product.id)).all())
+    product_offers = session.exec(select(Offer).where(Offer.product_id == product.id)).all()
+    offers_count = len(product_offers)
+    failed_count = sum(1 for o in product_offers if o.last_error)
+    priced_count = sum(
+        1 for o in product_offers if (o.converted_unit_price > ZERO or o.unit_price > ZERO)
+    )
+    is_pending = product.last_scraped_at is None
 
     best = opt.best_for_target_qty
     savings_vs_avg = None
@@ -211,6 +217,9 @@ def _product_summary_item(
         "country_code": product.country_code_override or prefs.country_code,
         "currency": opt.currency,
         "offers_count": offers_count,
+        "priced_count": priced_count,
+        "failed_count": failed_count,
+        "is_pending": is_pending,
         "best_offer": best.model_dump(mode="json") if best else None,
         "best_unit_deal": opt.best_unit_deal.model_dump(mode="json") if opt.best_unit_deal else None,
         "excluded_count": len(opt.excluded_offers),

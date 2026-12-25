@@ -227,3 +227,31 @@ def test_currency_cross_rate_and_customs_estimates():
     cn_to_it = estimate_import_charges(Decimal("200"), Decimal("20"), "CN", "IT", vat_included=False)
     assert cn_to_it.estimated_duty == Decimal("8.80")
     assert cn_to_it.estimated_vat == Decimal("50.34")
+
+
+def test_unscraped_zero_price_offer_is_excluded():
+    offers = [
+        Offer(
+            id=1,
+            product_id=1,
+            url="https://unscraped.example/item",
+            domain="unscraped.example",
+            unit_price=Decimal("0.00"),
+            converted_unit_price=Decimal("0.00"),
+            in_stock=True,
+        ),
+        Offer(
+            id=2,
+            product_id=1,
+            url="https://real.example/item",
+            domain="real.example",
+            unit_price=Decimal("29.90"),
+            converted_unit_price=Decimal("29.90"),
+            in_stock=True,
+        ),
+    ]
+    res = optimize_offers(offers, [], {}, _prefs(), target_qty=1, max_extra_qty=0)
+    assert res.best_for_target_qty is not None
+    assert res.best_for_target_qty.domain == "real.example"
+    assert "https://unscraped.example/item" in res.excluded_offers
+    assert "price_unavailable" in res.excluded_offers["https://unscraped.example/item"]

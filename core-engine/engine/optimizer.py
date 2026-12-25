@@ -46,6 +46,10 @@ def _check_preferences(
     if not offer.in_stock:
         reasons.append("out_of_stock")
 
+    effective_unit = offer.converted_unit_price if offer.converted_unit_price > ZERO else offer.unit_price
+    if effective_unit <= ZERO:
+        reasons.append("price_unavailable")
+
     for blocked in prefs.blocked_domains or []:
         if _domain_matches(offer.domain, blocked):
             reasons.append(f"blocked_domain:{_normalize_domain(blocked)}")
