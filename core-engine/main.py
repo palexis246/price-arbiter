@@ -165,6 +165,32 @@ def _build_fx_map(session: Session, target_currency: str, coupons: list[Coupon],
     return fx_map
 
 
+def _collect_promo_hints(offers: list[Offer], coupons: list[Coupon]) -> list[dict[str, Any]]:
+    existing_coupon_keys = {(extract_domain(c.domain), c.code.strip().upper()) for c in coupons}
+    seen_hint_keys: set[tuple[str, str]] = set()
+    promo_hints: list[dict[str, Any]] = []
+    for o in offers:
+        if o.variant_flag or (o.converted_unit_price <= ZERO and o.unit_price <= ZERO):
+            continue
+        for hint in o.promo_hints or []:
+            code = str(hint.get("code") or "").strip().upper()
+            dom = extract_domain(str(hint.get("domain") or o.domain))
+            key = (dom, code)
+            if not code or not dom or key in existing_coupon_keys or key in seen_hint_keys:
+                continue
+            seen_hint_keys.add(key)
+            promo_hints.append(
+                {
+                    "code": code,
+                    "domain": dom,
+                    "context": str(hint.get("context") or "")[:120],
+                    "source": str(hint.get("source") or "store_page"),
+                    "verified": False,
+                }
+            )
+    return promo_hints
+
+
 def _compute_product_optimization(
     session: Session,
     product: Product,
@@ -665,28 +691,7 @@ def create_app(
             1 for o in product_offers if (o.converted_unit_price > ZERO or o.unit_price > ZERO)
         )
         blocked_count = sum(1 for o in product_offers if o.last_error == "bot_challenge_blocked")
-        existing_coupon_keys = {(extract_domain(c.domain), c.code.strip().upper()) for c in coupons}
-        seen_hint_keys: set[tuple[str, str]] = set()
-        promo_hints: list[dict[str, Any]] = []
-        for o in product_offers:
-            if o.variant_flag or (o.converted_unit_price <= ZERO and o.unit_price <= ZERO):
-                continue
-            for hint in o.promo_hints or []:
-                code = str(hint.get("code") or "").strip().upper()
-                dom = extract_domain(str(hint.get("domain") or o.domain))
-                key = (dom, code)
-                if not code or not dom or key in existing_coupon_keys or key in seen_hint_keys:
-                    continue
-                seen_hint_keys.add(key)
-                promo_hints.append(
-                    {
-                        "code": code,
-                        "domain": dom,
-                        "context": str(hint.get("context") or "")[:120],
-                        "source": str(hint.get("source") or "store_page"),
-                        "verified": False,
-                    }
-                )
+        promo_hints = _collect_promo_hints(list(product_offers), list(coupons))
 
         opt_dict = opt.model_dump(mode="json")
         target_candidates = [c for c in opt_dict["candidates"] if c["quantity"] == product.target_qty]
@@ -906,7 +911,19 @@ def create_app(
             raise HTTPException(status_code=404, detail="Product not found")
         prefs = get_or_create_preferences(session, svc.settings)
         opt = _compute_product_optimization(session, product, prefs, svc)
-        return opt.model_dump(mode="json")
+        product_offers = session.exec(select(Offer).where(Offer.product_id == product_id)).all()
+        coupons = session.exec(
+            select(Coupon).where((Coupon.product_id == product_id) | (Coupon.product_id == None))  # noqa: E711
+        ).all()
+        data = opt.model_dump(mode="json")
+        data["product_name"] = product.name
+        data["identifier"] = product.identifier
+        data["destination"] = {
+            "postal_code": product.postal_code_override or prefs.postal_code,
+            "country_code": product.country_code_override or prefs.country_code,
+        }
+        data["promo_hints"] = _collect_promo_hints(list(product_offers), list(coupons))
+        return data
 
     @app.post("/api/products/{product_id}/offers", status_code=status.HTTP_201_CREATED, dependencies=[Depends(verify_api_key)])
     async def api_add_manual_offer(

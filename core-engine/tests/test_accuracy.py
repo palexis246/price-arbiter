@@ -445,6 +445,15 @@ async def test_normalize_and_coupon_patch_endpoints(app_instance, db_engine):
         assert "not auto-applied" in detail.text
         assert "TBD" in detail.text
 
+        # JSON /offers endpoint exposes destination and unverified promo_hints directly
+        offers_json = await client.get(f"/api/products/{pid}/offers")
+        assert offers_json.status_code == 200
+        oj = offers_json.json()
+        assert oj["destination"] == {"postal_code": "16121", "country_code": "IT"}
+        assert oj["identifier"] == "4012927176443"
+        assert [h["code"] for h in oj["promo_hints"]] == ["SAVE5"]
+        assert oj["promo_hints"][0]["verified"] is False
+
         cp = await client.post(
             f"/api/products/{pid}/coupons",
             json={"domain": "store.eu", "code": "SAVE5", "discount_type": "fixed", "discount_value": "1.00", "verified": False},
