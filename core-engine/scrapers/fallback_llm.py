@@ -82,7 +82,7 @@ def get_or_create_daily_usage(session: Session, usage_date: str | None = None) -
 
 def has_token_budget(session: Session, settings: Settings, *, estimated_tokens: int = 0) -> bool:
     if settings.daily_token_budget <= 0:
-        return False
+        return True
     usage = get_or_create_daily_usage(session)
     return (usage.total_tokens + max(0, estimated_tokens)) < settings.daily_token_budget
 

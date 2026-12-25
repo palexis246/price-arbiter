@@ -125,3 +125,10 @@ async def test_daily_token_budget_blocks_llm_calls(session: Session):
     usage = get_or_create_daily_usage(session)
     assert usage.total_tokens == 180
     assert usage.blocked_count == 1
+
+
+async def test_daily_token_budget_zero_means_unlimited(session: Session):
+    from scrapers.fallback_llm import has_token_budget
+
+    cfg = Settings(llm_api_key="test-key", llm_model="test-model", daily_token_budget=0)
+    assert has_token_budget(session, cfg, estimated_tokens=9_999_999) is True

@@ -852,10 +852,12 @@ def create_app(
         svc: AppServices = Depends(get_services),
     ) -> dict[str, Any]:
         usage = get_or_create_daily_usage(session)
-        remaining = max(0, svc.settings.daily_token_budget - usage.total_tokens)
+        budget = svc.settings.daily_token_budget
+        remaining = max(0, budget - usage.total_tokens) if budget > 0 else None
         return {
             "date": usage.usage_date,
-            "budget": svc.settings.daily_token_budget,
+            "budget": budget,
+            "unlimited": budget <= 0,
             "total_tokens": usage.total_tokens,
             "prompt_tokens": usage.prompt_tokens,
             "completion_tokens": usage.completion_tokens,

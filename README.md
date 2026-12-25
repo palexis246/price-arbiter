@@ -85,7 +85,7 @@ See [`.env.example`](.env.example) for the full list. Key options:
 | `LLM_API_KEY` | empty | Optional. Enables entity matching, HTML fallback, and dossier synthesis. |
 | `LLM_BASE_URL` | empty | Base URL for any OpenAI-compatible endpoint (uses SDK default if empty). |
 | `LLM_MODEL` | empty | Model identifier sent to the configured provider. |
-| `DAILY_TOKEN_BUDGET` | `100000` | Hard UTC daily token ceiling across all LLM calls. |
+| `DAILY_TOKEN_BUDGET` | `100000` | Daily UTC token ceiling across all LLM calls (`0` for unlimited). |
 | `API_KEY` | empty | If set, protects all `/api/*` endpoints (`X-API-Key` or Bearer token). |
 | `DEFAULT_POSTAL_CODE` | `16121` | Default delivery postal code (overridable per product or in UI). |
 | `DEFAULT_COUNTRY_CODE` | `IT` | Default ISO-2 destination country. |

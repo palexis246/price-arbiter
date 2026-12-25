@@ -38,7 +38,7 @@
           DEST: {{ preferences.postal_code }} / {{ preferences.country_code }}
         </span>
         <span class="px-2.5 py-1 rounded-md bg-slate-900 border border-slate-800 text-slate-300 hidden sm:inline-block">
-          TOKENS: <span class="text-emerald-400">{{ usage.total_tokens }}</span> / {{ token_budget }}
+          TOKENS: <span class="text-emerald-400">{{ usage.total_tokens }}</span> / {{ "UNLIMITED" if token_budget <= 0 else token_budget }}
         </span>
         <span class="px-2.5 py-1 rounded-md border {% if telegram_enabled %}border-emerald-500/40 bg-emerald-500/10 text-emerald-300{% else %}border-slate-800 bg-slate-900 text-slate-500{% endif %} hidden md:inline-block">
           TG: {{ "ON" if telegram_enabled else "OFF" }}

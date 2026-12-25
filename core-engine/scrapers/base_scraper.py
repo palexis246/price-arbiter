@@ -35,6 +35,7 @@ _BOT_WALL_MARKERS: tuple[str, ...] = (
     "just a moment...",
     "attention required! | cloudflare",
     "ci siamo quasi…",
+    "sicherheitscheck",
     "cf-turnstile",
 )
 
@@ -254,7 +255,7 @@ class OfferScraper:
                 target_currency=target_currency,
             )
             if raw is None or raw.unit_price is None:
-                offer.last_error = "extraction_failed"
+                offer.last_error = "bot_challenge_blocked" if _is_bot_wall_html(html) else "extraction_failed"
                 offer.last_checked_at = now
                 offer.updated_at = now
                 session.add(offer)
