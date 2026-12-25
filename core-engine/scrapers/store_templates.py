@@ -159,7 +159,7 @@ _PROMO_STOPWORDS: frozenset[str] = frozenset(
 _BULK_VARIANT_RE = re.compile(
     r"(?:^|[^a-z])display(?:[^a-z]|$)|\bbooster[\s_-]*box\b|\b(?:master|sealed)\s+case\b|"
     r"\bcase\s+of\s+(?:[2-9]|\d{2,})\b|\b(?:box|pack|set|lot)\s+of\s+(?:[2-9]|\d{2,})\b|"
-    r"\bbundle\b|\d+\s*decks?\b|\(\s*(?:[2-9]|\d{2,})\s*\)",
+    r"\bbundle\b|(?:[2-9]|[1-9]\d)\s*(?:decks?|mazos?|mazzi|ct)\b|\(\s*(?:[2-9]|[1-9]\d)\s*\)",
     re.IGNORECASE,
 )
 
@@ -349,14 +349,25 @@ def detect_variant_mismatch(product_name: str, offer_title: str, offer_url: str)
     if not target:
         return None
 
-    normalized_url = offer_url.replace("-", " ").replace("_", " ").replace("/", " ")
+    url_for_bulk = offer_url.replace("-", " ").replace("_", " ")
+    normalized_url = url_for_bulk.replace("/", " ")
     target_wants_bulk = bool(_BULK_VARIANT_RE.search(target))
     if not target_wants_bulk:
-        if _BULK_VARIANT_RE.search(offer_title) or _BULK_VARIANT_RE.search(normalized_url):
+        if _BULK_VARIANT_RE.search(offer_title) or _BULK_VARIANT_RE.search(url_for_bulk):
             return "variant_mismatch:display_or_bundle"
 
     target_tokens = {t.lower() for t in _MATCH_TOKEN_RE.findall(target) if t.lower() not in _MATCH_STOPWORDS}
     if len(target_tokens) >= 3:
+        title_clean = offer_title.strip()
+        title_tokens = {
+            t.lower() for t in _MATCH_TOKEN_RE.findall(title_clean) if t.lower() not in _MATCH_STOPWORDS
+        }
+        # Reject unrelated product titles even if the URL slug matches (e.g. wrong JSON-LD node).
+        if len(title_tokens) >= 3 and "." not in title_clean.split(" ")[0]:
+            title_overlap = len(target_tokens & title_tokens)
+            if (title_overlap / len(target_tokens)) < 0.30:
+                return "product_mismatch"
+
         haystack_tokens = {
             t.lower()
             for t in _MATCH_TOKEN_RE.findall(f"{offer_title} {normalized_url}")

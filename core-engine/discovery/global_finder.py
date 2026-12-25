@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Any
@@ -10,10 +11,11 @@ import httpx
 from sqlmodel import Session, select
 
 from config import Settings
-from engine.currency import is_eu_area
+from engine.currency import infer_origin_country, is_eu_area
 from models import Offer, Product, UserPreferences, utcnow
 from scrapers.anti_ban import UnsafeURLError, extract_domain, validate_remote_url
 from scrapers.fallback_llm import LLMClient, TokenBudgetExceededError
+from scrapers.store_templates import detect_variant_mismatch
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +88,54 @@ def is_non_product_url(url: str) -> bool:
     return bool(_NON_PRODUCT_PATH_RE.search(full_path))
 
 
+_PUNCT_STRIP_RE = re.compile(r"[!:()\[\]{},;\"'/]+")
+_SPACE_COLLAPSE_RE = re.compile(r"\s+")
+_QUERY_FILLER_WORDS: frozenset[str] = frozenset(
+    {"edition", "version", "all", "the", "and", "for", "with", "of", "buy", "price"}
+)
+
+
+def _clean_query_text(name: str) -> str:
+    cleaned = _PUNCT_STRIP_RE.sub(" ", name)
+    return _SPACE_COLLAPSE_RE.sub(" ", cleaned).strip()
+
+
+def _stem_token(tok: str) -> str:
+    low = tok.lower()
+    if len(low) > 3 and low.endswith("s"):
+        return low[:-1]
+    return low
+
+
+def _build_drilldown_query(product_name: str, cat_title: str, cat_url: str) -> str:
+    """Subtract generic category tokens from product name to isolate distinctive model words."""
+    cat_tokens = {
+        _stem_token(t)
+        for t in _TOKEN_RE.findall(f"{cat_title} {urlparse(cat_url).path}")
+    }
+    raw_words = [
+        w.strip("-_")
+        for w in _clean_query_text(product_name).replace("-", " ").split()
+        if len(w.strip("-_")) >= 2
+    ]
+    distinctive: list[str] = []
+    seen: set[str] = set()
+    for w in raw_words:
+        stem = _stem_token(w)
+        if stem in seen or stem in _QUERY_FILLER_WORDS:
+            continue
+        if stem in cat_tokens:
+            continue
+        seen.add(stem)
+        distinctive.append(w)
+
+    if not distinctive:
+        distinctive = [
+            w for w in raw_words if w.lower() not in _QUERY_FILLER_WORDS
+        ][-3:] or raw_words[-3:]
+    return " ".join(distinctive[:4])
+
+
 def _is_candidate_url_valid(url: str, blocked_domains: list[str]) -> bool:
     try:
         validate_remote_url(url, resolve_dns=False)
@@ -106,6 +156,19 @@ def _is_candidate_url_valid(url: str, blocked_domains: list[str]) -> bool:
         if b and (domain == b or domain.endswith(f".{b}")):
             return False
     return True
+
+
+def _url_slug_score(product: Product, url: str) -> float:
+    target_tokens = {
+        t.lower()
+        for t in _TOKEN_RE.findall(product.name.replace("-", " "))
+        if t.lower() not in _QUERY_FILLER_WORDS
+    }
+    if not target_tokens:
+        return 0.0
+    path = urlparse(url).path.lower().replace("-", " ").replace("_", " ")
+    hits = sum(1 for tok in target_tokens if tok in path)
+    return hits / len(target_tokens)
 
 
 def _deterministic_match_score(product: Product, item: dict[str, str]) -> float:
@@ -131,13 +194,20 @@ class GlobalFinder:
         query: str,
         *,
         limit: int = 12,
+        pageno: int = 1,
         client: httpx.AsyncClient | None = None,
     ) -> list[dict[str, str]]:
         owns_client = client is None
         http = client or httpx.AsyncClient(timeout=15.0)
         try:
             endpoint = f"{self.settings.searxng_url.rstrip('/')}/search"
-            params: dict[str, str] = {"q": query, "format": "json", "categories": "general"}
+            params: dict[str, str] = {
+                "q": query,
+                "format": "json",
+                "categories": "general",
+            }
+            if pageno > 1:
+                params["pageno"] = str(pageno)
             if self.settings.searxng_engines.strip():
                 params["engines"] = self.settings.searxng_engines.strip()
             resp = await http.get(endpoint, params=params)
@@ -158,14 +228,14 @@ class GlobalFinder:
                 )
             return cleaned
         except Exception as exc:
-            logger.warning("SearXNG query failed (%s): %s", query, exc)
+            logger.warning("SearXNG query failed (%s, p%d): %s", query, pageno, exc)
             return []
         finally:
             if owns_client:
                 await http.aclose()
 
     def build_queries(self, product: Product, country_code: str) -> list[str]:
-        base = product.name.strip()
+        base = _clean_query_text(product.name)
         cc = country_code.strip().upper()
         queries: list[str] = [f"{base} buy price"]
         if product.identifier:
@@ -188,7 +258,27 @@ class GlobalFinder:
                 if code != cc:
                     queries.append(local_templates[code])
 
+        # Concise core query without filler words catches deep listings buried past page 1.
+        compact_words = [w for w in base.split() if w.lower() not in _QUERY_FILLER_WORDS]
+        if len(compact_words) >= 3 and len(compact_words) < len(base.split()):
+            short_base = " ".join(compact_words)
+            queries.append(f"{short_base} buy price")
+            if is_eu_area(cc):
+                queries.append(f"{short_base} kaufen")
+
         return list(dict.fromkeys(queries))
+
+    @staticmethod
+    def _region_bonus(domain: str, dest_country: str) -> float:
+        origin = infer_origin_country(domain)
+        if not origin:
+            return 0.0
+        dest = dest_country.strip().upper()
+        if origin == dest:
+            return 0.25
+        if is_eu_area(dest) and is_eu_area(origin):
+            return 0.20
+        return 0.0
 
     async def discover_offers(
         self,
@@ -196,35 +286,125 @@ class GlobalFinder:
         product: Product,
         preferences: UserPreferences,
         *,
-        max_offers: int = 25,
+        max_offers: int = 35,
+        max_drilldowns: int = 15,
         client: httpx.AsyncClient | None = None,
     ) -> list[Offer]:
         country = product.country_code_override or preferences.country_code or self.settings.default_country_code
         queries = self.build_queries(product, country)
+        blocked_domains = preferences.blocked_domains or []
+
+        search_tasks: list[tuple[str, int]] = [(q, 1) for q in queries]
+        # Fetch page 2 for top primary queries (including EU market languages) to reach deep product URLs.
+        for q in queries[:4]:
+            search_tasks.append((q, 2))
+
+        sem = asyncio.Semaphore(4)
+
+        async def _run_search(query: str, pageno: int) -> list[dict[str, str]]:
+            async with sem:
+                return await self.search_searxng(query, limit=30, pageno=pageno, client=client)
+
+        round1_batches = await asyncio.gather(*(_run_search(q, pg) for q, pg in search_tasks))
 
         seen_urls: set[str] = set()
         candidates: list[dict[str, str]] = []
-        for q in queries:
-            items = await self.search_searxng(q, limit=30, client=client)
-            for item in items:
-                raw_url = item["url"]
-                # Normalize tracking query parameters so identical pages are deduplicated.
-                parsed = urlparse(raw_url)
-                canonical = f"{parsed.scheme}://{parsed.netloc}{parsed.path}" if parsed.query and "ref" in parsed.query.lower() else raw_url
-                if canonical in seen_urls:
-                    continue
-                if not _is_candidate_url_valid(canonical, preferences.blocked_domains or []):
-                    continue
-                seen_urls.add(canonical)
-                entry = dict(item)
-                entry["url"] = canonical
-                candidates.append(entry)
+        drilldown_domains: dict[str, dict[str, Any]] = {}
+        best_slug_by_domain: dict[str, float] = {}
+
+        def _ingest_item(item: dict[str, str], *, track_drilldown: bool) -> None:
+            raw_url = item["url"]
+            parsed = urlparse(raw_url)
+            canonical = (
+                f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+                if parsed.query and "ref" in parsed.query.lower()
+                else raw_url
+            )
+            domain = extract_domain(canonical)
+            if not domain or is_excluded_host(domain):
+                return
+            if any(
+                (b := extract_domain(bd)) and (domain == b or domain.endswith(f".{b}"))
+                for bd in blocked_domains
+            ):
+                return
+            if canonical.lower().endswith(".pdf"):
+                return
+
+            match_score = _deterministic_match_score(product, item)
+            if not _is_candidate_url_valid(canonical, blocked_domains):
+                if track_drilldown and match_score >= 0.30:
+                    prev = drilldown_domains.get(domain)
+                    if prev is None or match_score > prev["score"]:
+                        drilldown_domains[domain] = {
+                            "url": canonical,
+                            "title": item.get("title", ""),
+                            "score": match_score,
+                        }
+                return
+
+            # Skip obvious display/bulk bundle URLs before filling matcher or offer slots.
+            if detect_variant_mismatch(product.name, item.get("title", ""), canonical) == "variant_mismatch:display_or_bundle":
+                return
+
+            slug_score = _url_slug_score(product, canonical)
+            best_slug_by_domain[domain] = max(best_slug_by_domain.get(domain, 0.0), slug_score)
+            if track_drilldown and slug_score < 0.65 and match_score >= 0.30:
+                prev = drilldown_domains.get(domain)
+                if prev is None or match_score > prev["score"]:
+                    drilldown_domains[domain] = {
+                        "url": canonical,
+                        "title": item.get("title", ""),
+                        "score": match_score,
+                    }
+
+            if canonical in seen_urls:
+                return
+            seen_urls.add(canonical)
+            entry = dict(item)
+            entry["url"] = canonical
+            candidates.append(entry)
+
+        for batch in round1_batches:
+            for item in batch:
+                _ingest_item(item, track_drilldown=True)
+
+        # Round 2: drill down via site:<domain> for retail domains that only surfaced category/shallow pages.
+        pending_domains = [
+            (dom, meta)
+            for dom, meta in drilldown_domains.items()
+            if best_slug_by_domain.get(dom, 0.0) < 0.70
+        ]
+        pending_domains.sort(
+            key=lambda pair: pair[1]["score"] + self._region_bonus(pair[0], country),
+            reverse=True,
+        )
+        if pending_domains and max_drilldowns > 0:
+            drill_tasks: list[tuple[str, str]] = []
+            for dom, meta in pending_domains[:max_drilldowns]:
+                core_q = _build_drilldown_query(product.name, meta["title"], meta["url"])
+                if core_q:
+                    drill_tasks.append((dom, f"site:{dom} {core_q}"))
+            if drill_tasks:
+                round2_batches = await asyncio.gather(
+                    *(_run_search(dq, 1) for _dom, dq in drill_tasks)
+                )
+                for batch in round2_batches:
+                    for item in batch:
+                        _ingest_item(item, track_drilldown=False)
 
         if not candidates:
             return []
 
-        # Prioritize candidates matching more product tokens before capping the matcher input.
-        candidates.sort(key=lambda item: _deterministic_match_score(product, item), reverse=True)
+        # Prioritize deep product slugs and destination-area markets before capping matcher input.
+        candidates.sort(
+            key=lambda item: (
+                _url_slug_score(product, item["url"]) * 0.5
+                + _deterministic_match_score(product, item) * 0.3
+                + self._region_bonus(extract_domain(item["url"]), country)
+            ),
+            reverse=True,
+        )
 
         matched_urls: list[str] = []
         if self.llm_client.enabled:
@@ -233,7 +413,7 @@ class GlobalFinder:
                     session,
                     product_name=product.name,
                     identifier=product.identifier,
-                    candidates=candidates[:60],
+                    candidates=candidates[:120],
                 )
                 for m in matches:
                     url = str(m.get("url") or "").strip()

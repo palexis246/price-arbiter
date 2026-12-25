@@ -470,3 +470,102 @@ async def test_normalize_and_coupon_patch_endpoints(app_instance, db_engine):
         detail2 = await client.get(f"/partials/products/{pid}/detail", params={"tab": "offers"})
         assert "not auto-applied" not in detail2.text
         assert "Verified" in detail2.text
+
+
+def test_global_finder_drilldown_and_query_cleaning(session):
+    from discovery.global_finder import GlobalFinder, _build_drilldown_query, _clean_query_text
+
+    assert _clean_query_text("Yu-Gi-Oh! Structure Deck: HERO Force (All-Foil Edition)") == (
+        "Yu-Gi-Oh Structure Deck HERO Force All-Foil Edition"
+    )
+    # Subtracting category words isolates the distinctive product words for site: drill-down.
+    assert _build_drilldown_query(
+        "Yu-Gi-Oh! Structure Deck: HERO Force (All-Foil Edition)",
+        "Yu-Gi-Oh! Structure Decks",
+        "https://shop-a.example/Yu-Gi-Oh/Structure-Decks",
+    ) == "HERO Force Foil"
+
+    # Mock SearXNG: Round 1 returns only a category URL on shop-a.example; Round 2 drills down and finds deep URL.
+    seen_queries: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        q = request.url.params.get("q", "")
+        seen_queries.append(q)
+        if q.startswith("site:shop-a.example"):
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "url": "https://shop-a.example/tcg/yu-gi-oh/structure-deck-hero-force-all-foil-edition",
+                            "title": "Yu-Gi-Oh! Structure Deck: HERO Force All-Foil Edition",
+                            "content": "12.65 EUR",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "url": "https://shop-a.example/en/c/Yu-Gi-Oh/Structure-Decks",
+                        "title": "Yu-Gi-Oh! Structure Decks",
+                        "content": "All Yu-Gi-Oh structure decks",
+                    }
+                ]
+            },
+        )
+
+    prod = Product(name="Yu-Gi-Oh! Structure Deck: HERO Force (All-Foil Edition)")
+    session.add(prod)
+    session.commit()
+    session.refresh(prod)
+
+    finder = GlobalFinder(Settings(llm_api_key="", llm_model=""))
+
+    async def _run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await finder.discover_offers(session, prod, _prefs(), client=client)
+
+    offers = asyncio.run(_run())
+    assert any(q.startswith("site:shop-a.example") for q in seen_queries)
+    assert any("structure-deck-hero-force-all-foil-edition" in o.url for o in offers)
+
+
+def test_currency_origins_wrong_title_and_multilang_display_guards():
+    from engine.currency import infer_origin_country
+
+    assert infer_origin_country("collectorstore.com", "USD") == "US"
+    assert infer_origin_country("popstop.co.nz", "NZD") == "NZ"
+    assert infer_origin_country("elitegames.co.za", "ZAR") == "ZA"
+    assert infer_origin_country("shop.co.uk", "USD") == "GB"
+    assert infer_origin_country("shop.com", "EUR") is None
+
+    target = "Yu-Gi-Oh! Structure Deck: HERO Force (All-Foil Edition)"
+    # Wrong scraped title must be flagged even when the URL slug matches the product
+    assert (
+        detect_variant_mismatch(
+            target,
+            "Pokémon TCG: 30th Celebration Poster Collection",
+            "https://darnim.ca/products/yu-gi-oh-structure-deck-hero-force-all-foil-edition",
+        )
+        == "product_mismatch"
+    )
+    # Spanish multi-deck ("8-mazos") and count ("8ct") displays must be caught
+    assert (
+        detect_variant_mismatch(
+            target,
+            "Hero Force Structure Deck",
+            "https://www.turolgames.com/es/yu-gi-oh-tcg/135970-hero-force-8-mazos-ingles",
+        )
+        == "variant_mismatch:display_or_bundle"
+    )
+    assert (
+        detect_variant_mismatch(
+            target,
+            "Hero Force Structure Deck",
+            "https://geekculture.co.nz/product/yu-gi-oh-structure-deck-hero-force-all-foil-edition-8ct/",
+        )
+        == "variant_mismatch:display_or_bundle"
+    )
