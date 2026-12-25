@@ -74,7 +74,7 @@
       type="button"
       data-detail-tab="charts-{{ product.id }}"
       onclick="switchDetailTab({{ product.id }}, 'charts')"
-      class="pb-2.5 border-b-2 border-emerald-400 text-emerald-300 whitespace-nowrap transition"
+      class="pb-2.5 border-b-2 whitespace-nowrap transition {% if active_tab == 'charts' %}border-emerald-400 text-emerald-300{% else %}border-transparent text-slate-400 hover:text-slate-200{% endif %}"
     >
       Charts &amp; Trends
     </button>
@@ -82,7 +82,7 @@
       type="button"
       data-detail-tab="offers-{{ product.id }}"
       onclick="switchDetailTab({{ product.id }}, 'offers')"
-      class="pb-2.5 border-b-2 border-transparent text-slate-400 hover:text-slate-200 whitespace-nowrap transition"
+      class="pb-2.5 border-b-2 whitespace-nowrap transition {% if active_tab == 'offers' %}border-emerald-400 text-emerald-300{% else %}border-transparent text-slate-400 hover:text-slate-200{% endif %}"
     >
       Offers &amp; Coupons ({{ target_candidates | length }})
     </button>
@@ -90,14 +90,14 @@
       type="button"
       data-detail-tab="dossier-{{ product.id }}"
       onclick="switchDetailTab({{ product.id }}, 'dossier')"
-      class="pb-2.5 border-b-2 border-transparent text-slate-400 hover:text-slate-200 whitespace-nowrap transition"
+      class="pb-2.5 border-b-2 whitespace-nowrap transition {% if active_tab == 'dossier' %}border-emerald-400 text-emerald-300{% else %}border-transparent text-slate-400 hover:text-slate-200{% endif %}"
     >
       Technical Dossier
     </button>
   </div>
 
   <!-- Tab 1: Animated Charts -->
-  <div id="tab-charts-{{ product.id }}" class="tab-pane active space-y-5">
+  <div id="tab-charts-{{ product.id }}" class="tab-pane {% if active_tab == 'charts' %}active{% endif %} space-y-5">
     <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
       <!-- Price history area chart -->
       <div class="bg-slate-950 border border-slate-800/90 rounded-xl p-4">
@@ -146,7 +146,7 @@
   </div>
 
   <!-- Tab 2: Offers & Coupons -->
-  <div id="tab-offers-{{ product.id }}" class="tab-pane space-y-5">
+  <div id="tab-offers-{{ product.id }}" class="tab-pane {% if active_tab == 'offers' %}active{% endif %} space-y-5">
     {% if multi_unit_tip %}
     <div class="text-xs text-amber-300 bg-amber-950/35 border border-amber-800/50 rounded-xl px-4 py-2.5 font-mono flex flex-wrap items-center justify-between gap-2">
       <span>
@@ -346,7 +346,7 @@
   </div>
 
   <!-- Tab 3: Technical Dossier -->
-  <div id="tab-dossier-{{ product.id }}" class="tab-pane">
+  <div id="tab-dossier-{{ product.id }}" class="tab-pane {% if active_tab == 'dossier' %}active{% endif %}">
     <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-4">
       <div class="flex items-center justify-between gap-2">
         <h3 class="text-xs font-mono uppercase tracking-wider text-slate-400">Technical Dossier &amp; Indexed Notes</h3>
@@ -457,7 +457,7 @@
         pointBackgroundColor: '#020617',
         pointBorderColor: '#34d399',
         pointBorderWidth: 2,
-        pointRadius: 3.5,
+        pointRadius: historyValues.length === 1 ? 5 : 3.5,
         pointHoverRadius: 6,
       }];
 
@@ -510,7 +510,9 @@
       if (existingBar) existingBar.destroy();
 
       const labels = candidates.map((c) => c.domain);
-      const goods = candidates.map((c) => Math.max(0, Number(c.goods_subtotal) - Number(c.discount_total)));
+      const goods = candidates.map((c) =>
+        Math.max(0, Number(c.total_cost) - Number(c.shipping_cost) - Number(c.estimated_vat) - Number(c.estimated_duty))
+      );
       const ship = candidates.map((c) => Number(c.shipping_cost));
       const taxes = candidates.map((c) => Number(c.estimated_vat) + Number(c.estimated_duty));
 
@@ -610,7 +612,7 @@
         await postJson(`/api/products/${id}/offers`, { url });
       }
       f.reset();
-      htmx.ajax('GET', `/partials/products/${id}/detail`, { target: '#detail-panel', swap: 'innerHTML' });
+      htmx.ajax('GET', `/partials/products/${id}/detail?tab=offers`, { target: '#detail-panel', swap: 'innerHTML' });
       htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
       showToast('Offer saved.');
     } catch (err) {
@@ -622,7 +624,7 @@
   async function deleteOffer(productId, offerId) {
     try {
       await deleteItem(`/api/products/${productId}/offers/${offerId}`);
-      htmx.ajax('GET', `/partials/products/${productId}/detail`, { target: '#detail-panel', swap: 'innerHTML' });
+      htmx.ajax('GET', `/partials/products/${productId}/detail?tab=offers`, { target: '#detail-panel', swap: 'innerHTML' });
       htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
       showToast('Offer removed.');
     } catch (err) {
@@ -639,12 +641,13 @@
       code: f.code.value.trim(),
       discount_type: f.discount_type.value,
       discount_value: f.discount_value.value || '0',
+      currency: {{ optimization.currency | tojson }},
       stackable: f.stackable.checked,
     };
     try {
       await postJson(`/api/products/${id}/coupons`, payload);
       f.reset();
-      htmx.ajax('GET', `/partials/products/${id}/detail`, { target: '#detail-panel', swap: 'innerHTML' });
+      htmx.ajax('GET', `/partials/products/${id}/detail?tab=offers`, { target: '#detail-panel', swap: 'innerHTML' });
       htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
       showToast('Coupon added.');
     } catch (err) {
@@ -656,7 +659,7 @@
   async function deleteCoupon(productId, couponId) {
     try {
       await deleteItem(`/api/coupons/${couponId}`);
-      htmx.ajax('GET', `/partials/products/${productId}/detail`, { target: '#detail-panel', swap: 'innerHTML' });
+      htmx.ajax('GET', `/partials/products/${productId}/detail?tab=offers`, { target: '#detail-panel', swap: 'innerHTML' });
       htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
       showToast('Coupon removed.');
     } catch (err) {
@@ -668,7 +671,7 @@
     try {
       showToast('Building dossier from datasheets and reviews...');
       await postJson(`/api/products/${id}/dossier/rebuild`, {});
-      htmx.ajax('GET', `/partials/products/${id}/detail`, { target: '#detail-panel', swap: 'innerHTML' });
+      htmx.ajax('GET', `/partials/products/${id}/detail?tab=dossier`, { target: '#detail-panel', swap: 'innerHTML' });
       showToast('Dossier updated.');
     } catch (err) {
       showToast(err.message, true);

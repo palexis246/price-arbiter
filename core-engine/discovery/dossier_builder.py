@@ -64,11 +64,11 @@ async def _download_bounded(
     max_bytes: int,
     client: httpx.AsyncClient,
 ) -> tuple[bytes, str]:
-    safe_url = validate_remote_url(url, resolve_dns=True)
+    safe_url = await asyncio.to_thread(validate_remote_url, url, resolve_dns=True)
     async with client.stream("GET", safe_url, follow_redirects=True) as resp:
         resp.raise_for_status()
         # Verify final URL after redirects is still public
-        validate_remote_url(str(resp.url), resolve_dns=True)
+        await asyncio.to_thread(validate_remote_url, str(resp.url), resolve_dns=True)
         content_type = resp.headers.get("content-type", "").lower()
         chunks: list[bytes] = []
         total = 0

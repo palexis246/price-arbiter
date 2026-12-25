@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import Engine, event, text
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.pool import NullPool, StaticPool
 from sqlalchemy.types import String, TypeDecorator
 from sqlmodel import Session, SQLModel, create_engine
 
@@ -70,6 +70,7 @@ def create_sqlite_engine(database_path: str | Path) -> Engine:
         engine = create_engine(
             f"sqlite:///{db_file.resolve()}",
             connect_args={"check_same_thread": False, "timeout": 30.0},
+            poolclass=NullPool,
         )
 
     @event.listens_for(engine, "connect")

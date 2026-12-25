@@ -141,7 +141,7 @@
     <div class="flex-1 overflow-y-auto p-5 space-y-5">
       <div id="drawer-tab-prefs" class="tab-pane active">
         <form id="prefs-form" class="space-y-3.5">
-          <div class="grid grid-cols-3 gap-2.5">
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <div>
               <label class="block text-[11px] text-slate-400 mb-1">Postal code</label>
               <input
@@ -159,6 +159,17 @@
                 value="{{ preferences.country_code }}"
                 class="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-100 uppercase focus:outline-none focus:border-emerald-400"
               >
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Currency</label>
+              <select
+                name="target_currency"
+                class="w-full rounded-lg bg-slate-950 border border-slate-800 px-2 py-2 text-xs text-slate-100 focus:outline-none focus:border-emerald-400"
+              >
+                {% for cur in ['EUR', 'USD', 'GBP', 'CHF', 'PLN', 'CAD', 'AUD'] %}
+                <option value="{{ cur }}" {% if preferences.target_currency == cur %}selected{% endif %}>{{ cur }}</option>
+                {% endfor %}
+              </select>
             </div>
             <div>
               <label class="block text-[11px] text-slate-400 mb-1">Max days</label>
@@ -206,6 +217,25 @@
             Save Preferences
           </button>
         </form>
+
+        <div class="mt-5 pt-4 border-t border-slate-800 space-y-2">
+          <label class="block text-[11px] text-slate-400" for="local-api-key">API Key (optional, stored locally in browser)</label>
+          <div class="flex gap-2">
+            <input
+              id="local-api-key"
+              type="password"
+              placeholder="Leave empty if API_KEY is unset"
+              class="flex-1 rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
+            >
+            <button
+              type="button"
+              onclick="saveLocalApiKey()"
+              class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-100 transition"
+            >
+              Save
+            </button>
+          </div>
+        </div>
       </div>
 
       <div id="drawer-tab-stores" class="tab-pane space-y-5">
@@ -263,10 +293,20 @@
           {% for s in stores %}
           <div class="rounded-lg bg-slate-950 border border-slate-800/80 px-3 py-2 text-xs flex items-center justify-between gap-2">
             <span class="font-mono text-slate-200 truncate">{{ s.domain }}</span>
-            <span class="text-[11px] text-slate-400 shrink-0">
-              {% if s.ships_from_country %}{{ s.ships_from_country }} &middot; {% endif %}
-              {% if s.vat_included %}VAT incl{% else %}VAT excl{% endif %}
-            </span>
+            <div class="flex items-center gap-2 shrink-0">
+              <span class="text-[11px] text-slate-400">
+                {% if s.ships_from_country %}{{ s.ships_from_country }} &middot; {% endif %}
+                {% if s.vat_included %}VAT incl{% else %}VAT excl{% endif %}
+              </span>
+              <button
+                type="button"
+                onclick="deleteStoreRule({{ s.domain | tojson }})"
+                class="text-slate-500 hover:text-rose-400 px-1 rounded transition"
+                title="Delete store rule"
+              >
+                &times;
+              </button>
+            </div>
           </div>
           {% endfor %}
         </div>
@@ -290,9 +330,32 @@
   }
 
   function openSettingsDrawer() {
+    const keyInput = document.getElementById('local-api-key');
+    if (keyInput) keyInput.value = localStorage.getItem('pa_api_key') || '';
     const drawer = document.getElementById('settings-drawer');
     drawer.classList.add('open');
     drawer.setAttribute('aria-hidden', 'false');
+  }
+
+  function saveLocalApiKey() {
+    const val = (document.getElementById('local-api-key').value || '').trim();
+    if (val) {
+      localStorage.setItem('pa_api_key', val);
+      showToast('API key saved in browser.');
+    } else {
+      localStorage.removeItem('pa_api_key');
+      showToast('API key cleared.');
+    }
+  }
+
+  async function deleteStoreRule(domain) {
+    try {
+      await deleteItem(`/api/stores/${encodeURIComponent(domain)}/rules`);
+      showToast(`Removed rules for ${domain}`);
+      setTimeout(() => location.reload(), 400);
+    } catch (err) {
+      showToast(err.message, true);
+    }
   }
 
   function closeSettingsDrawer() {
@@ -371,6 +434,7 @@
     const payload = {
       postal_code: f.postal_code.value.trim(),
       country_code: f.country_code.value.trim(),
+      target_currency: f.target_currency.value,
       max_delivery_days: f.max_delivery_days.value ? parseInt(f.max_delivery_days.value, 10) : null,
       blocked_domains: splitList(f.blocked_domains.value),
       blocked_couriers: splitList(f.blocked_couriers.value),
@@ -379,6 +443,8 @@
     };
     try {
       await postJson('/api/preferences', payload);
+      const destEl = document.getElementById('header-dest-text');
+      if (destEl) destEl.textContent = `${payload.postal_code} / ${payload.country_code.toUpperCase()}`;
       showToast('Preferences saved.');
       closeSettingsDrawer();
       htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
@@ -396,14 +462,13 @@
 
   async function refreshProduct(id) {
     try {
-      showToast('Refreshing offers...');
-      const res = await postJson(`/api/products/${id}/refresh`, {});
+      const res = await postJson(`/api/products/${id}/refresh?background=true`, {});
       if (res.status === 'already_running') {
         showToast('Refresh already in progress.');
         return;
       }
+      showToast('Refresh started in background.');
       htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
-      showToast('Offers updated.');
     } catch (err) {
       showToast(err.message, true);
     }
@@ -411,14 +476,13 @@
 
   async function discoverProduct(id) {
     try {
-      showToast('Searching stores across markets...');
-      const res = await postJson(`/api/products/${id}/refresh?discover=true`, {});
+      const res = await postJson(`/api/products/${id}/refresh?discover=true&background=true`, {});
       if (res.status === 'already_running') {
         showToast('Discovery already in progress.');
         return;
       }
+      showToast('Discovery started in background.');
       htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
-      showToast('Discovery finished.');
     } catch (err) {
       showToast(err.message, true);
     }

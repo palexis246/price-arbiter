@@ -111,9 +111,9 @@
     </div>
     {% endif %}
 
-    {% if p.best_unit_deal and p.best_unit_deal.quantity > p.target_qty and p.best_unit_deal.effective_unit_cost < p.best_offer.effective_unit_cost %}
+    {% if p.multi_unit_tip %}
     <div class="text-xs text-amber-300 bg-amber-950/35 border border-amber-800/50 rounded-xl px-3 py-1.5 font-mono">
-      Buy {{ p.best_unit_deal.quantity }} to drop unit cost to {{ p.best_unit_deal.effective_unit_cost }} {{ p.currency }}
+      Buy {{ p.multi_unit_tip.quantity }} to drop unit cost to {{ p.multi_unit_tip.effective_unit_cost }} {{ p.currency }}
     </div>
     {% endif %}
     {% endif %}

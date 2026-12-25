@@ -28,8 +28,8 @@ Set the base URL of your self-hosted backend in your local environment (default 
   }
   ```
 - **List tracked products & best landed prices:** `GET /api/products/summary`
-- **Force refresh for one product:** `POST /api/products/{id}/refresh?discover=false`
-  Set `discover=true` to run a fresh SearXNG discovery pass before scraping.
+- **Force refresh for one product:** `POST /api/products/{id}/refresh?discover=false&background=false`
+  Set `discover=true` to run a fresh SearXNG discovery pass before scraping, and `background=true` to queue asynchronously and return immediately.
 - **Inspect all evaluated offers & exclusions:** `GET /api/products/{id}/offers`
 - **Add a direct store URL (scrape automatically):** `POST /api/products/{id}/offers`
   Body:
@@ -66,6 +66,7 @@ Set the base URL of your self-hosted backend in your local environment (default 
     "notes": "Free shipping threshold applies before coupon discount"
   }
   ```
+- **Delete a store checkout rule:** `DELETE /api/stores/{domain}/rules`
 - **Read / update delivery & filter preferences:**
   - `GET /api/preferences`
   - `POST /api/preferences`

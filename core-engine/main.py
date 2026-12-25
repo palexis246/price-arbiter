@@ -211,6 +211,14 @@ def _product_summary_item(
     sparkline = [float(s.effective_unit_cost) for s in snapshots[-14:]]
 
     best = opt.best_for_target_qty
+    multi_unit_tip = None
+    if (
+        best is not None
+        and opt.best_unit_deal is not None
+        and opt.best_unit_deal.quantity > product.target_qty
+        and opt.best_unit_deal.effective_unit_cost < best.effective_unit_cost
+    ):
+        multi_unit_tip = opt.best_unit_deal.model_dump(mode="json")
     savings_vs_avg = None
     discount_pct = None
     is_historical_low = False
@@ -240,6 +248,7 @@ def _product_summary_item(
         "sparkline": sparkline,
         "best_offer": best.model_dump(mode="json") if best else None,
         "best_unit_deal": opt.best_unit_deal.model_dump(mode="json") if opt.best_unit_deal else None,
+        "multi_unit_tip": multi_unit_tip,
         "excluded_count": len(opt.excluded_offers),
         "avg_30d": format(stats.avg_30d, "f") if stats.avg_30d is not None else None,
         "historical_low": format(stats.historical_low, "f") if stats.historical_low is not None else None,
@@ -322,18 +331,21 @@ async def refresh_product_pipeline(
                 ]
                 total_offers = len(offers)
 
-            # Run network/browser scrapes concurrently with per-task sessions.
+            # Run network/browser scrapes concurrently with bounded tasks and per-task sessions.
+            task_sem = asyncio.Semaphore(max(2, services.settings.max_concurrent_scrapes * 2))
+
             async def _scrape_one(oid: int) -> None:
-                with Session(services.engine) as task_session:
-                    row = task_session.get(Offer, oid)
-                    if row is not None:
-                        await services.scraper.scrape_offer(
-                            row,
-                            session=task_session,
-                            postal_code=postal_code,
-                            country_code=country_code,
-                            target_currency=target_currency,
-                        )
+                async with task_sem:
+                    with Session(services.engine) as task_session:
+                        row = task_session.get(Offer, oid)
+                        if row is not None:
+                            await services.scraper.scrape_offer(
+                                row,
+                                session=task_session,
+                                postal_code=postal_code,
+                                country_code=country_code,
+                                target_currency=target_currency,
+                            )
 
             if offer_ids:
                 await asyncio.gather(*(_scrape_one(oid) for oid in offer_ids))
@@ -545,9 +557,11 @@ def create_app(
         request: Request,
         product_id: int,
         days: int = Query(default=30, ge=1, le=365),
+        tab: str = Query(default="charts"),
         session: Session = Depends(get_session),
         svc: AppServices = Depends(get_services),
     ) -> HTMLResponse:
+        active_tab = tab if tab in {"charts", "offers", "dossier"} else "charts"
         product = session.get(Product, product_id)
         if product is None or not product.active:
             raise HTTPException(status_code=404, detail="Product not found")
@@ -610,6 +624,7 @@ def create_app(
                 "history_values": history_values,
                 "history_domains": history_domains,
                 "days": days,
+                "active_tab": active_tab,
                 "avg_line_value": float(stats.avg_30d) if stats.avg_30d is not None else None,
                 "stats": {
                     "avg_30d": format(stats.avg_30d, "f") if stats.avg_30d is not None else None,
@@ -695,13 +710,22 @@ def create_app(
     @app.post("/api/products/{product_id}/refresh", dependencies=[Depends(verify_api_key)])
     async def api_refresh_product(
         product_id: int,
+        background_tasks: BackgroundTasks,
         discover: bool = Query(default=False),
+        background: bool = Query(default=False),
         session: Session = Depends(get_session),
         svc: AppServices = Depends(get_services),
     ) -> dict[str, Any]:
         product = session.get(Product, product_id)
         if product is None or not product.active:
             raise HTTPException(status_code=404, detail="Product not found")
+        if background:
+            lock = svc.refresh_locks.setdefault(product_id, asyncio.Lock())
+            if lock.locked() or product_id in svc.active_refreshes:
+                return {"status": "already_running", "product_id": product_id}
+            svc.active_refreshes.add(product_id)
+            background_tasks.add_task(refresh_product_pipeline, svc, product_id, run_discovery=discover)
+            return {"status": "queued", "product_id": product_id}
         return await refresh_product_pipeline(svc, product_id, run_discovery=discover)
 
     @app.get("/api/products/{product_id}/offers", dependencies=[Depends(verify_api_key)])
@@ -1070,6 +1094,19 @@ def create_app(
         session.commit()
         session.refresh(rule)
         return rule.model_dump(mode="json")
+
+    @app.delete("/api/stores/{domain}/rules", dependencies=[Depends(verify_api_key)])
+    async def api_delete_store_rule(
+        domain: str,
+        session: Session = Depends(get_session),
+    ) -> dict[str, Any]:
+        clean_domain = extract_domain(domain)
+        rule = session.get(StoreKnowledge, clean_domain)
+        if rule is None:
+            raise HTTPException(status_code=404, detail="Store rule not found")
+        session.delete(rule)
+        session.commit()
+        return {"deleted": True, "domain": clean_domain}
 
     @app.get("/api/preferences", dependencies=[Depends(verify_api_key)])
     async def api_get_preferences(

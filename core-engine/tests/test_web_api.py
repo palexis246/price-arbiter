@@ -329,6 +329,112 @@ async def test_refresh_lock_and_concurrent_scraping(app_instance, db_engine):
     assert res["best_offer"]["total_cost"] == "19.50"
 
 
+async def test_store_rule_delete_background_refresh_and_decimal_multi_unit_tip(app_instance, db_engine):
+    import asyncio
+    from main import refresh_product_pipeline
+
+    services = app_instance.state.services
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_instance),
+        base_url="http://testserver",
+    ) as client:
+        # Delete store rule 404 -> create -> delete 200
+        assert (await client.delete("/api/stores/missing.example/rules")).status_code == 404
+        cr = await client.post("/api/stores/rule.example/rules", json={"ships_from_country": "DE", "vat_included": True})
+        assert cr.status_code == 200
+        dr = await client.delete("/api/stores/rule.example/rules")
+        assert dr.status_code == 200
+        assert dr.json()["deleted"] is True
+
+        # Track product and seed offer where qty=2 drops effective unit cost from "10.00" to "9.99"
+        # (catches string comparison bug where "9.99" < "10.00" evaluates to False)
+        tp = await client.post(
+            "/api/products/track",
+            json={"name": "Decimal Tip Item", "target_qty": 1, "auto_discover": False},
+        )
+        assert tp.status_code == 201
+        pid = tp.json()["id"]
+
+        with Session(db_engine) as sess:
+            sess.add(
+                Offer(
+                    product_id=pid,
+                    url="https://tip.example/item",
+                    domain="tip.example",
+                    unit_price=Decimal("9.99"),
+                    converted_unit_price=Decimal("9.99"),
+                    shipping_cost=Decimal("0.01"),
+                    converted_shipping_cost=Decimal("0.01"),
+                    free_shipping_threshold=Decimal("15.00"),
+                    in_stock=True,
+                )
+            )
+            sess.commit()
+
+        summary = await client.get("/api/products/summary")
+        assert summary.status_code == 200
+        prod = next(p for p in summary.json()["products"] if p["id"] == pid)
+        assert prod["best_offer"]["effective_unit_cost"] == "10.00"
+        assert prod["multi_unit_tip"] is not None
+        assert prod["multi_unit_tip"]["quantity"] == 2
+        assert prod["multi_unit_tip"]["effective_unit_cost"] == "9.99"
+
+        grid = await client.get("/partials/products")
+        assert grid.status_code == 200
+        assert "Buy 2 to drop unit cost to 9.99" in grid.text
+
+        # Tab query preserves active tab on HTMX reload
+        detail = await client.get(f"/partials/products/{pid}/detail", params={"tab": "offers"})
+        assert detail.status_code == 200
+        assert f'id="tab-offers-{pid}" class="tab-pane active' in detail.text
+
+        # Background refresh queues cleanly and returns immediately
+        async def _noop_scrape(offer, *, session, postal_code, country_code, target_currency, html_override=None):
+            offer.last_checked_at = offer.updated_at
+            session.add(offer)
+            session.commit()
+            return offer
+
+        orig_scrape = services.scraper.scrape_offer
+        services.scraper.scrape_offer = _noop_scrape
+        try:
+            bg = await client.post(f"/api/products/{pid}/refresh", params={"background": "true"})
+            assert bg.status_code == 200
+            assert bg.json()["status"] == "queued"
+        finally:
+            services.scraper.scrape_offer = orig_scrape
+
+    # 20-offer concurrent refresh completes cleanly without pool exhaustion
+    with Session(db_engine) as sess:
+        for i in range(20):
+            sess.add(
+                Offer(
+                    product_id=pid,
+                    url=f"https://bulk-{i}.example/item",
+                    domain=f"bulk-{i}.example",
+                    currency="EUR",
+                )
+            )
+        sess.commit()
+
+    async def _fast_scrape(offer, *, session, postal_code, country_code, target_currency, html_override=None):
+        await asyncio.sleep(0.01)
+        offer.unit_price = Decimal("15.00")
+        offer.converted_unit_price = Decimal("15.00")
+        session.add(offer)
+        session.commit()
+        return offer
+
+    services.scraper.scrape_offer = _fast_scrape
+    try:
+        res = await refresh_product_pipeline(services, pid)
+    finally:
+        services.scraper.scrape_offer = orig_scrape
+
+    assert res["status"] == "completed"
+    assert res["offers_checked"] == 21
+
+
 async def test_optional_api_key_guard():
     cfg = Settings(api_key="top-secret-key", database_path=":memory:", enable_scheduler=False)
     app = create_app(settings=cfg, services=build_services(cfg))

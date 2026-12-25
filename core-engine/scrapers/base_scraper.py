@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from decimal import Decimal
 from typing import Any
@@ -113,7 +114,7 @@ class OfferScraper:
     ) -> tuple[str, int]:
         from playwright.async_api import async_playwright
 
-        safe_url = validate_remote_url(url, resolve_dns=True)
+        safe_url = await asyncio.to_thread(validate_remote_url, url, resolve_dns=True)
         domain = extract_domain(safe_url)
 
         async with self.rate_limiter.acquire(domain) as profile:
