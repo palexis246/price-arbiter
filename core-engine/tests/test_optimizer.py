@@ -1,0 +1,229 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+from engine.currency import compute_cross_rate, estimate_import_charges
+from engine.optimizer import optimize_offers
+from models import Coupon, Offer, StoreKnowledge, UserPreferences
+
+
+def _prefs(**kwargs) -> UserPreferences:
+    defaults = {
+        "id": 1,
+        "postal_code": "16121",
+        "country_code": "IT",
+        "target_currency": "EUR",
+        "require_paypal": False,
+        "blocked_couriers": [],
+        "blocked_domains": [],
+        "max_delivery_days": None,
+        "allow_refurbished": False,
+    }
+    defaults.update(kwargs)
+    return UserPreferences(**defaults)
+
+
+def test_decimal_precision_exact():
+    offer = Offer(
+        id=1,
+        product_id=1,
+        url="https://shop-a.example/item",
+        domain="shop-a.example",
+        unit_price=Decimal("0.10"),
+        converted_unit_price=Decimal("0.10"),
+        shipping_cost=Decimal("0.20"),
+        converted_shipping_cost=Decimal("0.20"),
+        in_stock=True,
+    )
+    result = optimize_offers([offer], [], {}, _prefs(), target_qty=1, max_extra_qty=0)
+    best = result.best_for_target_qty
+    assert best is not None
+    assert best.total_cost == Decimal("0.30")
+    assert isinstance(best.total_cost, Decimal)
+
+
+def test_sale_coupon_blocking_respects_store_knowledge():
+    now = datetime(2026, 6, 1, 12, 0, 0)
+    offer = Offer(
+        id=1,
+        product_id=1,
+        url="https://alpha.example/p1",
+        domain="alpha.example",
+        unit_price=Decimal("100.00"),
+        converted_unit_price=Decimal("100.00"),
+        shipping_cost=Decimal("5.00"),
+        converted_shipping_cost=Decimal("5.00"),
+        on_sale=True,
+        in_stock=True,
+    )
+    coupon = Coupon(
+        id=1,
+        product_id=1,
+        domain="alpha.example",
+        code="EXTRA10",
+        discount_type="percent",
+        discount_value=Decimal("10"),
+    )
+
+    blocked_rule = {"alpha.example": StoreKnowledge(domain="alpha.example", coupons_stackable_with_sales=False)}
+    res_blocked = optimize_offers([offer], [coupon], blocked_rule, _prefs(), max_extra_qty=0, now=now)
+    assert res_blocked.best_for_target_qty is not None
+    assert res_blocked.best_for_target_qty.applied_coupons == []
+    assert res_blocked.best_for_target_qty.total_cost == Decimal("105.00")
+
+    allowed_rule = {"alpha.example": StoreKnowledge(domain="alpha.example", coupons_stackable_with_sales=True)}
+    res_allowed = optimize_offers([offer], [coupon], allowed_rule, _prefs(), max_extra_qty=0, now=now)
+    assert res_allowed.best_for_target_qty is not None
+    assert res_allowed.best_for_target_qty.applied_coupons == ["EXTRA10"]
+    assert res_allowed.best_for_target_qty.total_cost == Decimal("95.00")
+
+
+def test_free_shipping_threshold_pre_vs_post_discount():
+    offer = Offer(
+        id=1,
+        product_id=1,
+        url="https://beta.example/item",
+        domain="beta.example",
+        unit_price=Decimal("60.00"),
+        converted_unit_price=Decimal("60.00"),
+        shipping_cost=Decimal("8.00"),
+        converted_shipping_cost=Decimal("8.00"),
+        free_shipping_threshold=Decimal("50.00"),
+        in_stock=True,
+    )
+    coupon = Coupon(
+        id=1,
+        product_id=1,
+        domain="beta.example",
+        code="SAVE15",
+        discount_type="fixed",
+        discount_value=Decimal("15.00"),
+    )
+
+    # Pre-discount: 60 >= 50 => free shipping kept (45 + 0 = 45)
+    pre_rules = {"beta.example": StoreKnowledge(domain="beta.example", free_shipping_applies_pre_discount=True)}
+    res_pre = optimize_offers([offer], [coupon], pre_rules, _prefs(), max_extra_qty=0)
+    assert res_pre.best_for_target_qty is not None
+    assert res_pre.best_for_target_qty.free_shipping_applied is True
+    assert res_pre.best_for_target_qty.shipping_cost == Decimal("0.00")
+    assert res_pre.best_for_target_qty.total_cost == Decimal("45.00")
+
+    # Post-discount: 45 < 50 => shipping applies (45 + 8 = 53)
+    post_rules = {"beta.example": StoreKnowledge(domain="beta.example", free_shipping_applies_pre_discount=False)}
+    res_post = optimize_offers([offer], [coupon], post_rules, _prefs(), max_extra_qty=0)
+    assert res_post.best_for_target_qty is not None
+    assert res_post.best_for_target_qty.free_shipping_applied is False
+    assert res_post.best_for_target_qty.shipping_cost == Decimal("8.00")
+    assert res_post.best_for_target_qty.total_cost == Decimal("53.00")
+
+
+def test_user_preferences_filtering():
+    offers = [
+        Offer(
+            id=1, product_id=1, url="https://blocked.example/1", domain="blocked.example",
+            unit_price=Decimal("10.00"), converted_unit_price=Decimal("10.00"), payment_methods=["paypal"],
+        ),
+        Offer(
+            id=2, product_id=1, url="https://slow.example/1", domain="slow.example",
+            unit_price=Decimal("20.00"), converted_unit_price=Decimal("20.00"), delivery_days=14, payment_methods=["paypal"],
+        ),
+        Offer(
+            id=3, product_id=1, url="https://badcourier.example/1", domain="badcourier.example",
+            unit_price=Decimal("25.00"), converted_unit_price=Decimal("25.00"), courier="BadPost", payment_methods=["paypal"],
+        ),
+        Offer(
+            id=4, product_id=1, url="https://refurb.example/1", domain="refurb.example",
+            unit_price=Decimal("30.00"), converted_unit_price=Decimal("30.00"), condition="refurbished", payment_methods=["paypal"],
+        ),
+        Offer(
+            id=5, product_id=1, url="https://nopaypal.example/1", domain="nopaypal.example",
+            unit_price=Decimal("35.00"), converted_unit_price=Decimal("35.00"), payment_methods=["card"],
+        ),
+        Offer(
+            id=6, product_id=1, url="https://good.example/1", domain="good.example",
+            unit_price=Decimal("50.00"), converted_unit_price=Decimal("50.00"), courier="DHL", delivery_days=3, payment_methods=["paypal", "card"],
+        ),
+    ]
+    prefs = _prefs(
+        require_paypal=True,
+        blocked_domains=["blocked.example"],
+        blocked_couriers=["badpost"],
+        max_delivery_days=7,
+        allow_refurbished=False,
+    )
+    res = optimize_offers(offers, [], {}, prefs, max_extra_qty=0)
+    assert res.best_for_target_qty is not None
+    assert res.best_for_target_qty.domain == "good.example"
+    assert len(res.excluded_offers) == 5
+
+
+def test_stackable_coupon_permutation_picks_best_total():
+    now = datetime(2026, 6, 1, 12, 0, 0)
+    offer = Offer(
+        id=1,
+        product_id=1,
+        url="https://combo.example/item",
+        domain="combo.example",
+        unit_price=Decimal("200.00"),
+        converted_unit_price=Decimal("200.00"),
+        shipping_cost=Decimal("10.00"),
+        converted_shipping_cost=Decimal("10.00"),
+        in_stock=True,
+    )
+    coupons = [
+        Coupon(
+            id=1, product_id=1, domain="combo.example", code="PCT10",
+            discount_type="percent", discount_value=Decimal("10"), stackable=True,
+        ),
+        Coupon(
+            id=2, product_id=1, domain="combo.example", code="FIX20",
+            discount_type="fixed", discount_value=Decimal("20.00"), stackable=True,
+        ),
+        Coupon(
+            id=3, product_id=1, domain="combo.example", code="EXPIRED",
+            discount_type="fixed", discount_value=Decimal("100.00"), expires_at=now - timedelta(days=1),
+        ),
+    ]
+    # Best order: PCT10 first (200 - 20 = 180), then FIX20 (180 - 20 = 160) + 10 ship = 170.
+    res = optimize_offers([offer], coupons, {}, _prefs(), max_extra_qty=0, now=now)
+    best = res.best_for_target_qty
+    assert best is not None
+    assert best.applied_coupons == ["PCT10", "FIX20"]
+    assert best.total_cost == Decimal("170.00")
+
+
+def test_multi_unit_scenario_lowers_effective_unit_cost():
+    offer = Offer(
+        id=1,
+        product_id=1,
+        url="https://bulk.example/item",
+        domain="bulk.example",
+        unit_price=Decimal("30.00"),
+        converted_unit_price=Decimal("30.00"),
+        shipping_cost=Decimal("10.00"),
+        converted_shipping_cost=Decimal("10.00"),
+        free_shipping_threshold=Decimal("50.00"),
+        in_stock=True,
+    )
+    res = optimize_offers([offer], [], {}, _prefs(), target_qty=1, max_extra_qty=1)
+    assert res.best_for_target_qty is not None
+    assert res.best_for_target_qty.quantity == 1
+    assert res.best_for_target_qty.effective_unit_cost == Decimal("40.00")
+    assert res.best_unit_deal is not None
+    assert res.best_unit_deal.quantity == 2
+    assert res.best_unit_deal.effective_unit_cost == Decimal("30.00")
+
+
+def test_currency_cross_rate_and_customs_estimates():
+    rates = {"EUR": Decimal("1"), "USD": Decimal("1.10"), "GBP": Decimal("0.85")}
+    usd_to_eur = compute_cross_rate("USD", "EUR", rates)
+    assert usd_to_eur == Decimal("0.909091")
+
+    eu_to_eu = estimate_import_charges(Decimal("200"), Decimal("10"), "DE", "IT", vat_included=True)
+    assert eu_to_eu.estimated_vat == Decimal("0.00")
+    assert eu_to_eu.estimated_duty == Decimal("0.00")
+
+    cn_to_it = estimate_import_charges(Decimal("200"), Decimal("20"), "CN", "IT", vat_included=False)
+    assert cn_to_it.estimated_duty == Decimal("8.80")
+    assert cn_to_it.estimated_vat == Decimal("50.34")

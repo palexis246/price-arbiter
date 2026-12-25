@@ -1,0 +1,189 @@
+<div class="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-6">
+  <div class="flex items-start justify-between gap-4">
+    <div>
+      <h2 class="text-lg font-semibold text-slate-100">{{ product.name }}</h2>
+      <p class="text-xs font-mono text-slate-400 mt-1">
+        Target qty: {{ product.target_qty }} &middot; Currency: {{ optimization.currency }}
+      </p>
+    </div>
+    <button
+      onclick="document.getElementById('detail-panel').classList.add('hidden')"
+      class="text-xs px-3 py-1 rounded-md bg-slate-950 border border-slate-800 text-slate-400 hover:text-slate-200"
+    >
+      Close
+    </button>
+  </div>
+
+  <!-- 30-day chart -->
+  <div class="bg-slate-950 border border-slate-800 rounded-lg p-4">
+    <h3 class="text-xs font-mono uppercase tracking-wider text-slate-400 mb-3">30-Day Effective Unit Price</h3>
+    {% if history_values %}
+    <div class="h-56">
+      <canvas id="price-chart-{{ product.id }}"></canvas>
+    </div>
+    <script>
+      (function () {
+        const ctx = document.getElementById('price-chart-{{ product.id }}');
+        if (!ctx) return;
+        new Chart(ctx, {
+          type: 'line',
+          data: {
+            labels: {{ history_labels | tojson }},
+            datasets: [{
+              label: 'Effective Unit Cost ({{ optimization.currency }})',
+              data: {{ history_values | tojson }},
+              borderColor: '#34d399',
+              backgroundColor: 'rgba(52, 211, 153, 0.12)',
+              fill: true,
+              tension: 0.25,
+              pointRadius: 3
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            scales: {
+              x: { ticks: { color: '#94a3b8' }, grid: { color: '#1e293b' } },
+              y: { ticks: { color: '#94a3b8' }, grid: { color: '#1e293b' } }
+            },
+            plugins: {
+              legend: { labels: { color: '#cbd5e1' } }
+            }
+          }
+        });
+      })();
+    </script>
+    {% else %}
+    <p class="text-xs text-slate-500">No historical snapshots recorded yet.</p>
+    {% endif %}
+  </div>
+
+  <!-- Offer comparison table -->
+  <div>
+    <h3 class="text-xs font-mono uppercase tracking-wider text-slate-400 mb-2">Evaluated Offers</h3>
+    {% if optimization.candidates %}
+    <div class="overflow-x-auto border border-slate-800 rounded-lg">
+      <table class="w-full text-xs font-mono text-left">
+        <thead class="bg-slate-950 text-slate-400 border-b border-slate-800">
+          <tr>
+            <th class="py-2 px-3">Domain</th>
+            <th class="py-2 px-3">Qty</th>
+            <th class="py-2 px-3">Goods</th>
+            <th class="py-2 px-3">Ship</th>
+            <th class="py-2 px-3">VAT+Duty</th>
+            <th class="py-2 px-3">Discount</th>
+            <th class="py-2 px-3 text-right">Total</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-800/80">
+          {% for c in optimization.candidates %}
+          <tr class="hover:bg-slate-950/60">
+            <td class="py-2 px-3 text-slate-200">{{ c.domain }}</td>
+            <td class="py-2 px-3">{{ c.quantity }}</td>
+            <td class="py-2 px-3">{{ c.goods_subtotal }}</td>
+            <td class="py-2 px-3">{{ c.shipping_cost }}</td>
+            <td class="py-2 px-3">{{ c.estimated_vat }} / {{ c.estimated_duty }}</td>
+            <td class="py-2 px-3 text-emerald-300">-{{ c.discount_total }}</td>
+            <td class="py-2 px-3 text-right font-bold text-emerald-400">{{ c.total_cost }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="text-xs text-slate-500">No eligible offers passed current preference filters.</p>
+    {% endif %}
+  </div>
+
+  <!-- Technical Dossier -->
+  <div class="bg-slate-950 border border-slate-800 rounded-lg p-4 space-y-4">
+    <div class="flex items-center justify-between gap-2">
+      <h3 class="text-xs font-mono uppercase tracking-wider text-slate-400">Technical Dossier &amp; Indexed Notes</h3>
+      <button
+        onclick="rebuildDossier({{ product.id }})"
+        class="text-xs px-3 py-1 rounded-md bg-slate-900 border border-slate-700 hover:border-emerald-400/60 text-emerald-300"
+      >
+        Build / Rebuild Dossier
+      </button>
+    </div>
+    {% if dossier %}
+    <p class="text-sm text-slate-200">{{ dossier.summary }}</p>
+    {% if dossier.key_specs %}
+    <dl class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 text-xs">
+      {% for k, v in dossier.key_specs.items() %}
+      <div class="flex justify-between border-b border-slate-800/70 py-1">
+        <dt class="text-slate-400">{{ k }}</dt>
+        <dd class="font-mono text-slate-200 text-right">{{ v }}</dd>
+      </div>
+      {% endfor %}
+    </dl>
+    {% endif %}
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+      <div>
+        <h4 class="font-semibold text-emerald-400 mb-1">Pros</h4>
+        <ul class="list-disc list-inside space-y-1 text-slate-300">
+          {% for item in dossier.pros %}<li>{{ item }}</li>{% endfor %}
+        </ul>
+      </div>
+      <div>
+        <h4 class="font-semibold text-rose-400 mb-1">Cons &amp; Known Issues</h4>
+        <ul class="list-disc list-inside space-y-1 text-slate-300">
+          {% for item in dossier.cons_and_known_issues %}<li>{{ item }}</li>{% endfor %}
+        </ul>
+      </div>
+    </div>
+    <p class="text-xs text-slate-400 border-t border-slate-800 pt-2">
+      <strong class="text-slate-200">Verdict:</strong> {{ dossier.buying_verdict }}
+    </p>
+    {% else %}
+    <p class="text-xs text-slate-500">No dossier indexed yet.</p>
+    {% endif %}
+
+    <!-- FTS5 Q&A -->
+    <form onsubmit="return askDossier(event, {{ product.id }})" class="flex gap-2 pt-2 border-t border-slate-800">
+      <input
+        name="q"
+        type="text"
+        required
+        placeholder="Ask a technical question from indexed PDFs/reviews..."
+        class="flex-1 rounded-lg bg-slate-900 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
+      >
+      <button type="submit" class="px-3 py-1.5 rounded-lg bg-emerald-400 text-slate-950 font-semibold text-xs">
+        Ask
+      </button>
+    </form>
+    <div id="ask-output-{{ product.id }}" class="text-xs text-slate-300 whitespace-pre-wrap"></div>
+  </div>
+</div>
+
+<script>
+  async function rebuildDossier(id) {
+    try {
+      showToast('Building dossier from datasheets and reviews...');
+      await postJson(`/api/products/${id}/dossier/rebuild`, {});
+      htmx.ajax('GET', `/partials/products/${id}/detail`, { target: '#detail-panel', swap: 'innerHTML' });
+      showToast('Dossier updated.');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  async function askDossier(e, id) {
+    e.preventDefault();
+    const q = e.target.q.value.trim();
+    const out = document.getElementById(`ask-output-${id}`);
+    out.textContent = 'Searching index...';
+    const headers = {};
+    const apiKey = localStorage.getItem('pa_api_key');
+    if (apiKey) headers['X-API-Key'] = apiKey;
+    try {
+      const resp = await fetch(`/api/products/${id}/ask?q=${encodeURIComponent(q)}`, { headers });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      out.textContent = data.answer;
+    } catch (err) {
+      out.textContent = `Error: ${err.message}`;
+    }
+    return false;
+  }
+</script>

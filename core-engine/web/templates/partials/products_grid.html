@@ -1,0 +1,83 @@
+{% if not products %}
+<div class="col-span-full bg-slate-900 border border-slate-800 border-dashed rounded-xl p-10 text-center text-sm text-slate-400">
+  No products tracked yet. Add a product name or EAN/UPC above to start discovery.
+</div>
+{% else %}
+{% for p in products %}
+<article class="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4 hover:border-slate-700 transition">
+  <div class="space-y-2">
+    <div class="flex items-start justify-between gap-3">
+      <div>
+        <h3 class="text-base font-semibold text-slate-100 leading-snug">{{ p.name }}</h3>
+        <div class="flex flex-wrap items-center gap-2 mt-1 text-xs font-mono text-slate-400">
+          {% if p.identifier %}<span>ID: {{ p.identifier }}</span>{% endif %}
+          <span>QTY: {{ p.target_qty }}</span>
+          <span>{{ p.postal_code }}/{{ p.country_code }}</span>
+          <span>{{ p.offers_count }} offers</span>
+        </div>
+      </div>
+      {% if p.best_offer %}
+      <div class="text-right shrink-0">
+        <div class="text-xl font-mono font-bold text-emerald-400">
+          {{ p.best_offer.total_cost }} <span class="text-xs font-normal text-slate-400">{{ p.currency }}</span>
+        </div>
+        {% if p.discount_vs_avg_30d_pct and (p.discount_vs_avg_30d_pct | float) > 0 %}
+        <div class="text-xs font-mono text-emerald-300">-{{ p.discount_vs_avg_30d_pct }}% vs 30d avg</div>
+        {% endif %}
+      </div>
+      {% else %}
+      <div class="text-xs font-mono text-slate-500 px-2 py-1 rounded bg-slate-950 border border-slate-800">
+        Pending data
+      </div>
+      {% endif %}
+    </div>
+
+    {% if p.best_offer %}
+    <div class="bg-slate-950 border border-slate-800 rounded-lg p-3 text-xs font-mono text-slate-300 grid grid-cols-2 sm:grid-cols-4 gap-2">
+      <div><span class="text-slate-500 block">Store</span>{{ p.best_offer.domain }}</div>
+      <div><span class="text-slate-500 block">Items</span>{{ p.best_offer.goods_subtotal }}</div>
+      <div><span class="text-slate-500 block">Ship + Tax</span>{{ p.best_offer.shipping_cost }} / {{ p.best_offer.estimated_vat }}</div>
+      <div><span class="text-slate-500 block">Discount</span>-{{ p.best_offer.discount_total }}</div>
+    </div>
+    {% if p.best_offer.applied_coupons %}
+    <div class="flex flex-wrap gap-1.5">
+      {% for code in p.best_offer.applied_coupons %}
+      <span class="px-2 py-0.5 rounded text-xs font-mono bg-emerald-400/10 border border-emerald-400/30 text-emerald-300">{{ code }}</span>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% if p.best_unit_deal and p.best_unit_deal.quantity > p.target_qty %}
+    <div class="text-xs text-amber-300 bg-amber-950/40 border border-amber-800/60 rounded-lg px-3 py-1.5 font-mono">
+      Multi-unit tip: qty {{ p.best_unit_deal.quantity }} lowers unit cost to {{ p.best_unit_deal.effective_unit_cost }} {{ p.currency }}
+    </div>
+    {% endif %}
+    {% endif %}
+  </div>
+
+  <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-800">
+    <div class="flex items-center gap-2">
+      <button
+        hx-get="/partials/products/{{ p.id }}/detail"
+        hx-target="#detail-panel"
+        hx-swap="innerHTML"
+        class="text-xs px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-100"
+      >
+        History &amp; Dossier
+      </button>
+      <button
+        onclick="refreshProduct({{ p.id }})"
+        class="text-xs px-3 py-1.5 rounded-md bg-slate-950 border border-slate-800 hover:border-emerald-400/60 text-emerald-300"
+      >
+        Refresh
+      </button>
+    </div>
+    <button
+      onclick="deleteProduct({{ p.id }})"
+      class="text-xs px-2.5 py-1.5 rounded-md text-slate-500 hover:text-rose-400"
+    >
+      Remove
+    </button>
+  </div>
+</article>
+{% endfor %}
+{% endif %}

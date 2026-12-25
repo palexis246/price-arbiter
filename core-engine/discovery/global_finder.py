@@ -1,0 +1,213 @@
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any
+
+import httpx
+from sqlmodel import Session, select
+
+from config import Settings
+from models import Offer, Product, UserPreferences, utcnow
+from scrapers.anti_ban import UnsafeURLError, extract_domain, validate_remote_url
+from scrapers.fallback_llm import LLMClient, TokenBudgetExceededError
+
+logger = logging.getLogger(__name__)
+
+EXCLUDED_HOST_SUFFIXES: tuple[str, ...] = (
+    "wikipedia.org",
+    "youtube.com",
+    "youtu.be",
+    "reddit.com",
+    "pinterest.com",
+    "facebook.com",
+    "instagram.com",
+    "tiktok.com",
+    "twitter.com",
+    "x.com",
+    "linkedin.com",
+    "quora.com",
+)
+
+_TOKEN_RE = re.compile(r"[a-z0-9]{2,}", re.IGNORECASE)
+
+
+def _is_candidate_url_valid(url: str, blocked_domains: list[str]) -> bool:
+    try:
+        validate_remote_url(url, resolve_dns=False)
+    except UnsafeURLError:
+        return False
+
+    lower_url = url.lower()
+    if lower_url.endswith(".pdf"):
+        return False
+
+    domain = extract_domain(url)
+    if not domain:
+        return False
+    if any(domain == bad or domain.endswith(f".{bad}") for bad in EXCLUDED_HOST_SUFFIXES):
+        return False
+    for blocked in blocked_domains:
+        b = extract_domain(blocked)
+        if b and (domain == b or domain.endswith(f".{b}")):
+            return False
+    return True
+
+
+def _deterministic_match_score(product: Product, item: dict[str, str]) -> float:
+    target_tokens = set(_TOKEN_RE.findall(product.name.lower()))
+    if product.identifier:
+        target_tokens.update(_TOKEN_RE.findall(product.identifier.lower()))
+    if not target_tokens:
+        return 0.0
+    haystack = f"{item.get('title', '')} {item.get('snippet', '')} {item.get('url', '')}".lower()
+    hits = sum(1 for tok in target_tokens if tok in haystack)
+    return hits / len(target_tokens)
+
+
+class GlobalFinder:
+    """Autonomous multi-market product discovery using SearXNG + fast entity matching."""
+
+    def __init__(self, settings: Settings, llm_client: LLMClient | None = None) -> None:
+        self.settings = settings
+        self.llm_client = llm_client or LLMClient(settings)
+
+    async def search_searxng(
+        self,
+        query: str,
+        *,
+        limit: int = 12,
+        client: httpx.AsyncClient | None = None,
+    ) -> list[dict[str, str]]:
+        owns_client = client is None
+        http = client or httpx.AsyncClient(timeout=15.0)
+        try:
+            endpoint = f"{self.settings.searxng_url.rstrip('/')}/search"
+            resp = await http.get(
+                endpoint,
+                params={"q": query, "format": "json", "categories": "general"},
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+            results = payload.get("results", [])
+            cleaned: list[dict[str, str]] = []
+            for item in results[:limit]:
+                url = str(item.get("url") or "").strip()
+                if not url:
+                    continue
+                cleaned.append(
+                    {
+                        "url": url,
+                        "title": str(item.get("title") or "").strip()[:300],
+                        "snippet": str(item.get("content") or "").strip()[:400],
+                    }
+                )
+            return cleaned
+        except Exception as exc:
+            logger.warning("SearXNG query failed (%s): %s", query, exc)
+            return []
+        finally:
+            if owns_client:
+                await http.aclose()
+
+    def build_queries(self, product: Product, country_code: str) -> list[str]:
+        base = product.name.strip()
+        queries = [f"{base} buy price"]
+        if product.identifier:
+            queries.append(f"{product.identifier} {base}")
+        if country_code.upper() == "IT":
+            queries.append(f"{base} prezzo acquista")
+        elif country_code.upper() == "DE":
+            queries.append(f"{base} kaufen preis")
+        elif country_code.upper() == "FR":
+            queries.append(f"{base} acheter prix")
+        elif country_code.upper() == "ES":
+            queries.append(f"{base} comprar precio")
+        return queries
+
+    async def discover_offers(
+        self,
+        session: Session,
+        product: Product,
+        preferences: UserPreferences,
+        *,
+        max_offers: int = 12,
+        client: httpx.AsyncClient | None = None,
+    ) -> list[Offer]:
+        country = product.country_code_override or preferences.country_code or self.settings.default_country_code
+        queries = self.build_queries(product, country)
+
+        seen_urls: set[str] = set()
+        candidates: list[dict[str, str]] = []
+        for q in queries:
+            items = await self.search_searxng(q, limit=12, client=client)
+            for item in items:
+                url = item["url"]
+                if url in seen_urls:
+                    continue
+                if not _is_candidate_url_valid(url, preferences.blocked_domains or []):
+                    continue
+                seen_urls.add(url)
+                candidates.append(item)
+
+        if not candidates:
+            return []
+
+        matched_urls: list[str] = []
+        if self.llm_client.enabled:
+            try:
+                matches = await self.llm_client.match_product_entities(
+                    session,
+                    product_name=product.name,
+                    identifier=product.identifier,
+                    candidates=candidates[:30],
+                )
+                for m in matches:
+                    url = str(m.get("url") or "").strip()
+                    conf = float(m.get("confidence", 0.0) or 0.0)
+                    if url in seen_urls and conf >= 0.65:
+                        matched_urls.append(url)
+            except TokenBudgetExceededError:
+                logger.warning("Token budget exhausted; using deterministic entity matching")
+            except Exception as exc:
+                logger.warning("LLM entity matching failed (%s); falling back to heuristic matching", exc)
+
+        if not matched_urls:
+            scored = sorted(
+                ((_deterministic_match_score(product, item), item["url"]) for item in candidates),
+                key=lambda x: x[0],
+                reverse=True,
+            )
+            matched_urls = [url for score, url in scored if score >= 0.4][:max_offers]
+
+        meta_by_url = {c["url"]: c for c in candidates}
+        assert product.id is not None
+        existing_offers = {
+            off.url: off
+            for off in session.exec(select(Offer).where(Offer.product_id == product.id)).all()
+        }
+
+        created_or_kept: list[Offer] = []
+        for url in matched_urls[:max_offers]:
+            if url in existing_offers:
+                created_or_kept.append(existing_offers[url])
+                continue
+            item = meta_by_url[url]
+            offer = Offer(
+                product_id=product.id,
+                url=url,
+                domain=extract_domain(url),
+                title=item["title"] or extract_domain(url),
+                currency=product.currency,
+                extraction_method="discovery",
+            )
+            session.add(offer)
+            created_or_kept.append(offer)
+
+        product.last_discovery_at = utcnow()
+        product.updated_at = utcnow()
+        session.add(product)
+        session.commit()
+        for off in created_or_kept:
+            session.refresh(off)
+        return created_or_kept

@@ -1,0 +1,20 @@
+use_default_settings: true
+
+general:
+  instance_name: "price-arbiter-search"
+
+server:
+  bind_address: "0.0.0.0"
+  port: 8080
+  limiter: false
+  image_proxy: false
+  # Overridden at runtime by SEARXNG_SECRET env var in docker-compose.yml
+  secret_key: "override-via-env"
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  default_lang: "auto"
+  formats:
+    - html
+    - json

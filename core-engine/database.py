@@ -1,0 +1,189 @@
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import Engine, event, text
+from sqlalchemy.pool import StaticPool
+from sqlalchemy.types import String, TypeDecorator
+from sqlmodel import Session, SQLModel, create_engine
+
+from decimal import Decimal, InvalidOperation
+
+
+class DecimalString(TypeDecorator):
+    """Stores exact Decimal values as TEXT in SQLite to avoid binary float drift."""
+
+    impl = String(64)
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Any) -> str | None:
+        if value is None:
+            return None
+        if isinstance(value, Decimal):
+            dec = value
+        elif isinstance(value, (int, str)):
+            dec = Decimal(str(value).strip())
+        else:
+            raise TypeError(f"Expected Decimal, int, or str for DecimalString, got {type(value).__name__}")
+        if not dec.is_finite():
+            raise ValueError(f"Non-finite Decimal value is not allowed: {dec}")
+        return format(dec, "f")
+
+    def process_result_value(self, value: Any, dialect: Any) -> Decimal | None:
+        if value is None:
+            return None
+        try:
+            return Decimal(str(value))
+        except InvalidOperation as exc:
+            raise ValueError(f"Corrupted DecimalString value in DB: {value!r}") from exc
+
+
+FTS_TABLE_SQL = """
+CREATE VIRTUAL TABLE IF NOT EXISTS ProductKnowledgeFTS USING fts5(
+    product_id UNINDEXED,
+    source_type,
+    title,
+    source_url UNINDEXED,
+    content,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+"""
+
+_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
+
+
+def create_sqlite_engine(database_path: str | Path) -> Engine:
+    path_str = str(database_path)
+    is_memory = path_str == ":memory:"
+
+    if is_memory:
+        engine = create_engine(
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+    else:
+        db_file = Path(path_str)
+        db_file.parent.mkdir(parents=True, exist_ok=True)
+        engine = create_engine(
+            f"sqlite:///{db_file.resolve()}",
+            connect_args={"check_same_thread": False},
+        )
+
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragmas(dbapi_conn: Any, _connection_record: Any) -> None:
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON;")
+        cursor.execute("PRAGMA busy_timeout=5000;")
+        if not is_memory:
+            cursor.execute("PRAGMA journal_mode=WAL;")
+            cursor.execute("PRAGMA synchronous=NORMAL;")
+        cursor.close()
+
+    return engine
+
+
+def init_db(engine: Engine) -> None:
+    import models  # noqa: F401  -- ensures SQLModel metadata is registered
+
+    SQLModel.metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(text(FTS_TABLE_SQL))
+
+
+def sanitize_fts5_query(raw_query: str, operator: str = "AND") -> str:
+    """Convert arbitrary user input into a safe FTS5 MATCH expression."""
+    tokens = [t.lower() for t in _TOKEN_RE.findall(raw_query) if len(t) >= 2 or t.isdigit()]
+    if not tokens:
+        return ""
+    deduped = list(dict.fromkeys(tokens))[:16]
+    quoted = [f'"{tok}"' for tok in deduped]
+    joiner = " OR " if operator.upper() == "OR" else " "
+    return joiner.join(quoted)
+
+
+def clear_product_knowledge(session: Session, product_id: int) -> None:
+    session.exec(
+        text("DELETE FROM ProductKnowledgeFTS WHERE product_id = :pid"),
+        params={"pid": str(product_id)},
+    )
+
+
+def index_knowledge_chunk(
+    session: Session,
+    *,
+    product_id: int,
+    source_type: str,
+    title: str,
+    source_url: str,
+    content: str,
+) -> None:
+    cleaned = content.strip()
+    if not cleaned:
+        return
+    session.exec(
+        text(
+            "INSERT INTO ProductKnowledgeFTS (product_id, source_type, title, source_url, content) "
+            "VALUES (:pid, :stype, :title, :url, :content)"
+        ),
+        params={
+            "pid": str(product_id),
+            "stype": source_type.strip(),
+            "title": title.strip()[:300],
+            "url": source_url.strip()[:1000],
+            "content": cleaned,
+        },
+    )
+
+
+def search_product_knowledge(
+    session: Session,
+    product_id: int,
+    query: str,
+    limit: int = 8,
+) -> list[dict[str, Any]]:
+    safe_limit = max(1, min(limit, 30))
+    and_expr = sanitize_fts5_query(query, operator="AND")
+    if not and_expr:
+        return []
+
+    sql = text(
+        """
+        SELECT
+            source_type,
+            title,
+            source_url,
+            snippet(ProductKnowledgeFTS, 4, '[', ']', ' ... ', 28) AS snippet,
+            bm25(ProductKnowledgeFTS) AS score
+        FROM ProductKnowledgeFTS
+        WHERE product_id = :pid AND ProductKnowledgeFTS MATCH :expr
+        ORDER BY score ASC
+        LIMIT :lim
+        """
+    )
+
+    rows = session.exec(
+        sql,
+        params={"pid": str(product_id), "expr": and_expr, "lim": safe_limit},
+    ).all()
+
+    if not rows:
+        or_expr = sanitize_fts5_query(query, operator="OR")
+        if or_expr != and_expr:
+            rows = session.exec(
+                sql,
+                params={"pid": str(product_id), "expr": or_expr, "lim": safe_limit},
+            ).all()
+
+    return [
+        {
+            "source_type": row[0],
+            "title": row[1],
+            "source_url": row[2],
+            "snippet": row[3],
+            "score": round(float(row[4]), 4) if row[4] is not None else 0.0,
+        }
+        for row in rows
+    ]

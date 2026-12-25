@@ -1,0 +1,74 @@
+# Skill: Price Arbiter
+
+Connect any ZeroClaw or Telegram-compatible assistant to a running **Price Arbiter** instance over REST.
+
+## Strict Rules
+
+1. **Never perform price arithmetic yourself.** Do not add shipping, subtract discounts, convert currencies, estimate VAT/customs, or check free-shipping thresholds in your reasoning. Always report the exact figures returned by the Price Arbiter API.
+2. **Never invent store policies, URLs, or coupon codes.** Only pass codes explicitly provided by the user or read back from `/api/coupons`.
+3. **Always report currency and destination** (`postal_code` / `country_code`) alongside any net landed price.
+4. **Separate technical Q&A from pricing.** Use `/api/products/{id}/dossier` and `/api/products/{id}/ask` for datasheet specs and review summaries; use `/api/products/summary` and `/api/products/{id}/offers` for prices.
+
+## Configuration
+
+Set the base URL of your self-hosted backend in your local environment (default `http://127.0.0.1:8000`). If `API_KEY` is configured on the backend, include header `X-API-Key: <API_KEY>` on every `/api/*` request.
+
+## Endpoints
+
+- **Track a product:** `POST /api/products/track`
+  Body:
+  ```json
+  {
+    "name": "Product Name",
+    "identifier": "optional EAN/UPC/MPN",
+    "target_qty": 1,
+    "postal_code_override": null,
+    "country_code_override": null,
+    "auto_discover": true
+  }
+  ```
+- **List tracked products & best landed prices:** `GET /api/products/summary`
+- **Force refresh for one product:** `POST /api/products/{id}/refresh?discover=false`
+  Set `discover=true` to run a fresh SearXNG discovery pass before scraping.
+- **Inspect all evaluated offers & exclusions:** `GET /api/products/{id}/offers`
+- **30-day price history:** `GET /api/products/{id}/history?days=30`
+- **Read technical dossier:** `GET /api/products/{id}/dossier`
+- **Rebuild technical dossier:** `POST /api/products/{id}/dossier/rebuild`
+- **Ask technical question over indexed PDFs/reviews:** `GET /api/products/{id}/ask?q=<url-encoded-question>`
+- **Save store checkout rules:** `POST /api/stores/{domain}/rules`
+  Body (all fields optional):
+  ```json
+  {
+    "coupons_stackable_with_sales": false,
+    "free_shipping_applies_pre_discount": true,
+    "ships_from_country": "DE",
+    "vat_included": true,
+    "payment_methods": ["paypal", "card"],
+    "notes": "Free shipping threshold applies before coupon discount"
+  }
+  ```
+- **Read / update delivery & filter preferences:**
+  - `GET /api/preferences`
+  - `POST /api/preferences`
+  Body (all fields optional):
+  ```json
+  {
+    "postal_code": "16121",
+    "country_code": "IT",
+    "target_currency": "EUR",
+    "require_paypal": false,
+    "blocked_couriers": [],
+    "blocked_domains": [],
+    "max_delivery_days": null,
+    "allow_refurbished": false
+  }
+  ```
+- **Add a coupon for a tracked product:** `POST /api/products/{id}/coupons`
+- **Check daily token budget usage:** `GET /api/usage`
+
+## Response Formatting Guidance
+
+When replying to the user:
+- Quote `total_cost`, `goods_subtotal`, `shipping_cost`, `estimated_vat`, `estimated_duty`, `discount_total`, and `applied_coupons` verbatim from the JSON response.
+- If `best_unit_deal.quantity > target_qty`, explicitly note that buying the extra unit lowers `effective_unit_cost`.
+- If `exists` is `false` on `/dossier`, offer to call `POST /api/products/{id}/dossier/rebuild`.

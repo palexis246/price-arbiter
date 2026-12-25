@@ -1,0 +1,52 @@
+services:
+  searxng:
+    image: searxng/searxng:latest
+    restart: unless-stopped
+    environment:
+      - SEARXNG_BASE_URL=http://searxng:8080/
+      - SEARXNG_SECRET=${SEARXNG_SECRET:?Set SEARXNG_SECRET in .env (openssl rand -hex 32)}
+    volumes:
+      - ./searxng:/etc/searxng:rw
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  browserless:
+    image: ghcr.io/browserless/chromium:v2.67.0
+    restart: unless-stopped
+    environment:
+      - TOKEN=${BROWSERLESS_TOKEN:?Set BROWSERLESS_TOKEN in .env}
+      - CONCURRENT=${MAX_CONCURRENT_SCRAPES:-2}
+      - TIMEOUT=60000
+      - HEALTH=true
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/pressure?token=' + encodeURIComponent(process.env.TOKEN)).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  core-engine:
+    build:
+      context: ./core-engine
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      searxng:
+        condition: service_started
+      browserless:
+        condition: service_started
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - SEARXNG_URL=http://searxng:8080
+      - BROWSERLESS_WS_URL=ws://browserless:3000
+      - DATABASE_PATH=/app/data/price_arbiter.db
+    volumes:
+      - ./data:/app/data

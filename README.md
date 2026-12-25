@@ -1,0 +1,141 @@
+# Price Arbiter
+
+Self-hosted price tracking and product research engine that computes real **landed cost** (item price + shipping to any postal code + estimated VAT/customs duty − eligible coupons) using pure `Decimal` arithmetic.
+
+Give it a product name or an EAN/UPC/MPN. It discovers retail listings through a self-hosted SearXNG container, scrapes offers with a cascading parser over Browserless Chromium, evaluates coupon and multi-unit permutations deterministically, indexes PDF datasheets and independent reviews into SQLite FTS5, and alerts only when a price beats the observed 30-day moving average.
+
+## Why "Price Arbiter"?
+
+Tacitus (*Annals* 16.18) dubbed Gaius Petronius Rome's *elegantiae arbiter* (often quoted as *arbiter elegantiae*): Nero considered nothing truly refined unless Petronius had signed off on it. **Price Arbiter** borrows that job description for your wallet. No "40% off" sticker counts as a deal until pure `Decimal` math signs off on shipping, taxes, coupons, and the real 30-day average.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["Web Dashboard<br/>(HTMX + Tailwind + Chart.js)"] --> API["core-engine<br/>(FastAPI + APScheduler)"]
+    Bot["Telegram / ZeroClaw<br/>(Optional REST Skill)"] --> API
+
+    API --> DB[("SQLite (WAL)<br/>Exact Decimal + FTS5")]
+    API --> Opt["optimizer.py<br/>Pure Decimal Combinatorics"]
+    API --> FX["currency.py<br/>Frankfurter FX + Customs Rules"]
+    API --> Alert["alert_rules.py<br/>30d Avg + Cooldown"]
+
+    API --> Finder["global_finder.py"]
+    API --> Dossier["dossier_builder.py<br/>pypdf + trafilatura"]
+    API --> Scraper["base_scraper.py<br/>anti_ban.py"]
+
+    Finder --> SearXNG["searxng container<br/>(JSON API)"]
+    Dossier --> SearXNG
+    Scraper --> Browserless["browserless container<br/>(Chromium via CDP)"]
+
+    Finder -. "fast entity match" .-> LLM["OpenAI-compatible LLM API<br/>(DailyTokenUsage budget guard)"]
+    Scraper -. "HTML fallback only" .-> LLM
+    Dossier -. "1M ctx synthesis" .-> LLM
+
+    Alert -. "optional" .-> TG["Telegram Bot API"]
+```
+
+## Design Trade-offs
+
+- **Neuro-symbolic split instead of letting an LLM do checkout math.** Models handle noisy unstructured inputs (entity matching, messy HTML fallback, datasheet synthesis). Currency conversion, VAT/duty estimates, coupon stacking, free-shipping thresholds (pre- vs. post-discount), multi-unit break-evens, and 30-day alert rules all run in deterministic Python with `Decimal`.
+- **Custom `DecimalString` column type on SQLite.** SQLite has no true fixed-point numeric type; storing money as `TEXT` avoids binary float rounding drift while keeping deployment down to a single file with WAL mode and `busy_timeout`.
+- **SQLite FTS5 instead of a vector database.** For per-product technical dossiers (a handful of PDFs and reviews), BM25 keyword search over `unicode61` with query sanitization runs in-process with zero extra containers or embedding costs.
+- **Browserless via CDP (`connect_over_cdp`).** Connecting over the Chrome DevTools Protocol decouples the Python `playwright` package version from the Chromium image tag and keeps the `core-engine` image small without bundled browser binaries.
+- **Two-tier rate limiter that avoids slot starvation.** Per-domain polite delay and `429`/`403` exponential backoff happen *before* acquiring the global concurrency semaphore, so a slow domain never blocks browser slots for other stores.
+- **Strict daily token cap.** Static system prompts stay identical across calls for prompt caching, and every request logs token usage to `DailyTokenUsage`. Once `DAILY_TOKEN_BUDGET` is hit, LLM calls stop cleanly while deterministic discovery, scraping (JSON-LD/meta), optimization, and alerting keep running.
+
+## Stack
+
+3 containers (`linux/arm64` and `linux/amd64`):
+
+- `searxng`: local meta-search with `json` output enabled (internal network only).
+- `browserless`: `ghcr.io/browserless/chromium:v2.67.0` (internal network only, token protected).
+- `core-engine`: Python 3.12, FastAPI, SQLModel, APScheduler, bound to `127.0.0.1:8000`.
+
+## Quick Start
+
+```bash
+cp .env.example .env
+# Generate local secrets:
+#   openssl rand -hex 32  -> SEARXNG_SECRET
+#   openssl rand -hex 24  -> BROWSERLESS_TOKEN
+# Optionally add LLM_API_KEY / LLM_BASE_URL / LLM_MODEL and Telegram credentials.
+
+mkdir -p data
+# On Linux hosts where your UID differs from 1000:
+#   sudo chown 1000:1000 data
+
+docker compose up -d --build
+```
+
+Open `http://127.0.0.1:8000` for the dark-mode dashboard.
+
+Health check:
+
+```bash
+curl http://127.0.0.1:8000/health
+```
+
+## Configuration
+
+See [`.env.example`](.env.example) for the full list. Key options:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `LLM_API_KEY` | empty | Optional. Enables entity matching, HTML fallback, and dossier synthesis. |
+| `LLM_BASE_URL` | empty | Base URL for any OpenAI-compatible endpoint (uses SDK default if empty). |
+| `LLM_MODEL` | empty | Model identifier sent to the configured provider. |
+| `DAILY_TOKEN_BUDGET` | `100000` | Hard UTC daily token ceiling across all LLM calls. |
+| `API_KEY` | empty | If set, protects all `/api/*` endpoints (`X-API-Key` or Bearer token). |
+| `DEFAULT_POSTAL_CODE` | `16121` | Default delivery postal code (overridable per product or in UI). |
+| `DEFAULT_COUNTRY_CODE` | `IT` | Default ISO-2 destination country. |
+| `DEFAULT_CURRENCY` | `EUR` | Reporting currency for optimization and charts. |
+| `MAX_CONCURRENT_SCRAPES` | `2` | Global concurrent browser session cap. |
+| `MIN_DOMAIN_DELAY_SEC` / `MAX_DOMAIN_DELAY_SEC` | `20` / `45` | Randomized per-domain delay bounds. |
+| `MIN_DISCOUNT_PERCENT` / `MIN_PRICE_DROP_EUR` | `15.0` / `5.00` | Minimum drop vs. real 30-day average required for alerts. |
+| `ALERT_COOLDOWN_HOURS` | `24` | Anti-spam cooldown per `(product, domain)` unless price drops further. |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | empty | Both must be set to enable Telegram notifications. |
+
+## API Overview
+
+- `GET /health`: runtime status and feature flags.
+- `GET /api/products/summary`: tracked products, best landed offer, 30-day stats.
+- `POST /api/products/track`: add a product and optionally queue SearXNG discovery.
+- `POST /api/products/{id}/refresh?discover=false`: re-scrape offers, snapshot price, evaluate alert.
+- `GET /api/products/{id}/offers`: full optimization output including excluded offers and reasons.
+- `GET /api/products/{id}/history?days=30`: time series of landed prices and averages.
+- `POST /api/products/{id}/coupons`: attach a store or product coupon rule.
+- `GET /api/products/{id}/dossier` / `POST /api/products/{id}/dossier/rebuild`: technical summary from PDFs and reviews.
+- `GET /api/products/{id}/ask?q=...`: FTS5 search with optional grounded synthesis.
+- `GET /api/stores` / `POST /api/stores/{domain}/rules`: per-merchant checkout policy memory.
+- `GET /api/preferences` / `POST /api/preferences`: delivery destination and hard filters.
+- `GET /api/usage`: daily token usage and remaining budget.
+
+## Security Notes
+
+- Remote URLs returned by search results are checked against non-`http(s)` schemes, embedded credentials, loopback/private/link-local IP ranges, and DNS resolution before fetching (including after redirects).
+- PDF and HTML downloads are stream-bounded (`15 MB` / `80` pages for PDFs, `3 MB` for HTML).
+- `searxng` and `browserless` are not published on host ports by default; `core-engine` binds to `127.0.0.1:8000`.
+- FTS5 `MATCH` queries are tokenized and quoted before execution to prevent syntax injection crashes.
+
+## Optional ZeroClaw / Telegram Skill
+
+An assistant-agnostic REST skill lives at [`integrations/zeroclaw-skill/price_arbiter.md`](integrations/zeroclaw-skill/price_arbiter.md). Copy it into your local agent's skills directory and point it at your running instance. It enforces strict delegation so the assistant never runs pricing math locally.
+
+## Testing
+
+```bash
+pip install -r core-engine/requirements-dev.txt
+pytest
+```
+
+To run tests cleanly without touching your host Python:
+
+```bash
+docker run --rm -v "$PWD:/work" -w /work python:3.12-slim \
+  sh -c "pip install -q -r core-engine/requirements-dev.txt && pytest -v"
+```
+
+## License
+
+[MIT](LICENSE)
