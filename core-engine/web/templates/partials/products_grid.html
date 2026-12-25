@@ -40,9 +40,19 @@
 
     {% if p.best_offer %}
     <div class="bg-slate-950 border border-slate-800 rounded-lg p-3 text-xs font-mono text-slate-300 grid grid-cols-2 sm:grid-cols-4 gap-2">
-      <div><span class="text-slate-500 block">Store</span>{{ p.best_offer.domain }}</div>
-      <div><span class="text-slate-500 block">Items</span>{{ p.best_offer.goods_subtotal }}</div>
-      <div><span class="text-slate-500 block">Ship + Tax</span>{{ p.best_offer.shipping_cost }} / {{ p.best_offer.estimated_vat }}</div>
+      <div>
+        <span class="text-slate-500 block">Store</span>
+        <a href="{{ p.best_offer.url }}" target="_blank" rel="noopener noreferrer" class="text-emerald-300 hover:underline">{{ p.best_offer.domain }}</a>
+        {% if p.best_offer.ships_from_country %}<span class="text-slate-500">({{ p.best_offer.ships_from_country }})</span>{% endif %}
+      </div>
+      <div>
+        <span class="text-slate-500 block">Items</span>
+        {{ p.best_offer.goods_subtotal }}
+        {% if p.best_offer.raw_currency and p.best_offer.raw_currency != p.currency %}
+        <span class="text-slate-500 block text-[11px]">{{ p.best_offer.raw_unit_price }} {{ p.best_offer.raw_currency }}</span>
+        {% endif %}
+      </div>
+      <div><span class="text-slate-500 block">Ship + Tax/Duty</span>{{ p.best_offer.shipping_cost }} / {{ p.best_offer.estimated_vat }} + {{ p.best_offer.estimated_duty }}</div>
       <div><span class="text-slate-500 block">Discount</span>-{{ p.best_offer.discount_total }}</div>
     </div>
     {% if p.best_offer.applied_coupons %}
@@ -75,6 +85,12 @@
         class="text-xs px-3 py-1.5 rounded-md bg-slate-950 border border-slate-800 hover:border-emerald-400/60 text-emerald-300"
       >
         Refresh
+      </button>
+      <button
+        onclick="discoverProduct({{ p.id }})"
+        class="text-xs px-3 py-1.5 rounded-md bg-slate-950 border border-slate-800 hover:border-slate-600 text-slate-300"
+      >
+        Discover
       </button>
     </div>
     <button

@@ -10,7 +10,14 @@ from typing import Any
 from bs4 import BeautifulSoup
 from sqlmodel import Session
 
-from engine.currency import CurrencyService, convert_amount, estimate_import_charges
+from engine.currency import (
+    CurrencyService,
+    convert_amount,
+    estimate_import_charges,
+    infer_origin_country,
+    is_eu_area,
+    normalize_country,
+)
 from models import ZERO, StoreKnowledge, quantize_money
 
 logger = logging.getLogger(__name__)
@@ -41,6 +48,8 @@ CURRENCY_SYMBOLS: dict[str, str] = {
 
 DOMAIN_DEFAULT_CURRENCY: tuple[tuple[str, str], ...] = (
     (".co.uk", "GBP"),
+    (".com.mx", "MXN"),
+    (".mx", "MXN"),
     (".ch", "CHF"),
     (".pl", "PLN"),
     (".se", "SEK"),
@@ -88,6 +97,17 @@ _FREE_SHIP_RE = re.compile(
     re.IGNORECASE,
 )
 
+_DEPOSIT_RE = re.compile(
+    r"\b(?:aparta con|liquida al entregar|deposit only|partial deposit|down payment|"
+    r"reservation fee|booking fee|acconto|caparra|anzahlung|acompte)\b",
+    re.IGNORECASE,
+)
+
+_IOSS_RE = re.compile(
+    r"\b(?:ioss|eu vat included|import taxes included|dazi inclusi|vat included in price)\b",
+    re.IGNORECASE,
+)
+
 
 @dataclass
 class RawOfferData:
@@ -107,6 +127,7 @@ class RawOfferData:
     delivery_days: int | None = None
     payment_methods: list[str] = field(default_factory=list)
     vat_included: bool | None = None
+    is_deposit: bool = False
     extraction_method: str = "unknown"
     store_notes: str = ""
 
@@ -267,6 +288,8 @@ def extract_json_ld_offer(html: str, url: str, domain: str, fallback_currency: s
                 avail = _map_availability(str(off.get("availability", "")))
                 condition = _map_condition(str(off.get("itemCondition", "") or node.get("itemCondition", "")))
                 title = str(node.get("name") or "").strip()
+                desc = str(node.get("description") or "").strip()
+                is_deposit = bool(_DEPOSIT_RE.search(f"{title} {desc}"))
                 return RawOfferData(
                     url=url,
                     domain=domain,
@@ -277,7 +300,9 @@ def extract_json_ld_offer(html: str, url: str, domain: str, fallback_currency: s
                     in_stock=avail,
                     condition=condition,
                     delivery_days=delivery_days,
+                    is_deposit=is_deposit,
                     extraction_method="json_ld",
+                    store_notes="partial_deposit_detected" if is_deposit else "",
                 )
     return None
 
@@ -342,7 +367,9 @@ def detect_store_hints(html: str, domain: str) -> dict[str, Any]:
         methods.append("klarna")
 
     vat_included: bool | None = None
-    if any(p in lowered for p in ("excl. vat", "iva esclusa", "zzgl. mwst", "ht ")):
+    if _IOSS_RE.search(text):
+        vat_included = True
+    elif any(p in lowered for p in ("excl. vat", "iva esclusa", "zzgl. mwst", "ht ")):
         vat_included = False
     elif any(p in lowered for p in ("incl. vat", "iva inclusa", "inkl. mwst", "ttc")):
         vat_included = True
@@ -419,12 +446,29 @@ async def apply_localization_and_taxes(
     converted_unit = convert_amount(unit_price, rate)
     converted_shipping = convert_amount(raw.shipping_cost, rate)
 
-    origin = raw.ships_from_country or (store_rule.ships_from_country if store_rule else None)
-    vat_included = (
-        raw.vat_included
-        if raw.vat_included is not None
-        else (store_rule.vat_included if store_rule is not None else True)
+    origin = (
+        raw.ships_from_country
+        or (store_rule.ships_from_country if store_rule else None)
+        or infer_origin_country(raw.domain)
     )
+    norm_origin = normalize_country(origin)
+    norm_dest = normalize_country(dest_country)
+    cross_customs = bool(
+        norm_origin
+        and norm_dest
+        and norm_origin != norm_dest
+        and not (is_eu_area(norm_origin) and is_eu_area(norm_dest))
+    )
+    # On cross-border non-EU orders, assume VAT is NOT pre-paid unless the store rule
+    # or an explicit IOSS notice confirms it.
+    if store_rule is not None and store_rule.ships_from_country:
+        vat_included = store_rule.vat_included
+    elif raw.vat_included is not None and (not cross_customs or "ioss" in raw.store_notes.lower()):
+        vat_included = raw.vat_included
+    elif cross_customs:
+        vat_included = False
+    else:
+        vat_included = store_rule.vat_included if store_rule is not None else True
 
     eur_rate = (
         Decimal("1")
@@ -455,5 +499,6 @@ async def apply_localization_and_taxes(
         "converted_shipping_cost": converted_shipping,
         "estimated_vat": est_vat,
         "estimated_duty": est_duty,
+        "origin_country": origin,
         "customs_note": charges.customs_note,
     }

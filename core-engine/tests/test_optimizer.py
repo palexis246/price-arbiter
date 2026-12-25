@@ -255,3 +255,75 @@ def test_unscraped_zero_price_offer_is_excluded():
     assert res.best_for_target_qty.domain == "real.example"
     assert "https://unscraped.example/item" in res.excluded_offers
     assert "price_unavailable" in res.excluded_offers["https://unscraped.example/item"]
+
+
+def test_origin_inference_deposit_detection_and_eu_queries(session):
+    from config import Settings
+    from discovery.global_finder import GlobalFinder
+    from engine.currency import CurrencyService, infer_origin_country
+    from models import Product
+    from scrapers.store_templates import apply_localization_and_taxes, extract_json_ld_offer
+
+    assert infer_origin_country("unicorncards.co.uk") == "GB"
+    assert infer_origin_country("antiquestore.com.mx") == "MX"
+    assert infer_origin_country("games-island.eu") == "EU"
+    assert infer_origin_country("gameshop-marli.de") == "DE"
+
+    # Deposit detection from JSON-LD description
+    html = """
+    <html><head><script type="application/ld+json">
+    {
+      "@type": "Product",
+      "name": "Deck Preorder",
+      "description": "Precio Final Aproximado: $440. Aparta con $100, Liquida al entregar.",
+      "offers": {"@type": "Offer", "price": "100.00", "priceCurrency": "MXN"}
+    }
+    </script></head></html>
+    """
+    raw = extract_json_ld_offer(html, "https://store.com.mx/deck", "store.com.mx")
+    assert raw is not None
+    assert raw.is_deposit is True
+
+    deposit_offer = Offer(
+        id=1,
+        product_id=1,
+        url="https://store.com.mx/deck",
+        domain="store.com.mx",
+        unit_price=Decimal("4.69"),
+        converted_unit_price=Decimal("4.69"),
+        condition="deposit",
+        in_stock=True,
+    )
+    res = optimize_offers([deposit_offer], [], {}, _prefs(), max_extra_qty=0)
+    assert res.best_for_target_qty is None
+    assert "partial_deposit_listing" in res.excluded_offers["https://store.com.mx/deck"]
+
+    # Non-EU -> EU defaults conservatively to import VAT when IOSS is unconfirmed
+    import asyncio
+
+    async def _check_tax():
+        fx = CurrencyService("https://invalid.example/fx")
+        gb_raw = extract_json_ld_offer(
+            '<script type="application/ld+json">{"@type":"Product","name":"Item","offers":{"@type":"Offer","price":"20.00","priceCurrency":"EUR"}}</script>',
+            "https://shop.co.uk/item",
+            "shop.co.uk",
+        )
+        assert gb_raw is not None
+        loc = await apply_localization_and_taxes(
+            gb_raw,
+            session=session,
+            currency_service=fx,
+            target_currency="EUR",
+            dest_country="IT",
+        )
+        assert loc["origin_country"] == "GB"
+        assert loc["estimated_vat"] == Decimal("4.40")  # 22% IT VAT on 20.00 EUR
+
+    asyncio.run(_check_tax())
+
+    # EU destinations automatically search DE/FR/ES single-market stores too
+    finder = GlobalFinder(Settings(llm_api_key="", llm_model=""))
+    queries = finder.build_queries(Product(name="Structure Deck Hero Force"), "IT")
+    assert any("kaufen preis" in q for q in queries)
+    assert any("acheter prix" in q for q in queries)
+    assert any("comprar precio" in q for q in queries)

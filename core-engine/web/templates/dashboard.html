@@ -284,6 +284,17 @@
     }
   }
 
+  async function discoverProduct(id) {
+    try {
+      showToast('Running EU/global discovery...');
+      await postJson(`/api/products/${id}/refresh?discover=true`, {});
+      htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
+      showToast('Discovery finished.');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
   async function deleteProduct(id) {
     try {
       await deleteItem(`/api/products/${id}`);

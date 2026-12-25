@@ -68,6 +68,8 @@ def _check_preferences(
         reasons.append(f"delivery_too_slow:{delivery_days}d>{prefs.max_delivery_days}d")
 
     condition = (offer.condition or "new").strip().lower()
+    if condition == "deposit":
+        reasons.append("partial_deposit_listing")
     if not prefs.allow_refurbished and condition in {"refurbished", "used", "open_box", "warehouse"}:
         reasons.append(f"condition_disallowed:{condition}")
 
@@ -338,6 +340,9 @@ def evaluate_offer_best_combo(
             title=offer.title or offer.domain,
             quantity=qty,
             unit_price=unit_price,
+            raw_unit_price=quantize_money(offer.unit_price),
+            raw_currency=offer.currency,
+            ships_from_country=offer.ships_from_country or store_rule.ships_from_country,
             goods_subtotal=goods_subtotal,
             discount_total=discount_total,
             shipping_cost=ship_after,

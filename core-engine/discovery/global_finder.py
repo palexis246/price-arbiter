@@ -8,6 +8,7 @@ import httpx
 from sqlmodel import Session, select
 
 from config import Settings
+from engine.currency import is_eu_area
 from models import Offer, Product, UserPreferences, utcnow
 from scrapers.anti_ban import UnsafeURLError, extract_domain, validate_remote_url
 from scrapers.fallback_llm import LLMClient, TokenBudgetExceededError
@@ -112,18 +113,29 @@ class GlobalFinder:
 
     def build_queries(self, product: Product, country_code: str) -> list[str]:
         base = product.name.strip()
-        queries = [f"{base} buy price"]
+        cc = country_code.strip().upper()
+        queries: list[str] = [f"{base} buy price"]
         if product.identifier:
             queries.append(f"{product.identifier} {base}")
-        if country_code.upper() == "IT":
-            queries.append(f"{base} prezzo acquista")
-        elif country_code.upper() == "DE":
-            queries.append(f"{base} kaufen preis")
-        elif country_code.upper() == "FR":
-            queries.append(f"{base} acheter prix")
-        elif country_code.upper() == "ES":
-            queries.append(f"{base} comprar precio")
-        return queries
+
+        local_templates = {
+            "IT": f"{base} prezzo acquista",
+            "DE": f"{base} kaufen preis",
+            "AT": f"{base} kaufen preis",
+            "FR": f"{base} acheter prix",
+            "ES": f"{base} comprar precio",
+            "NL": f"{base} kopen prijs",
+        }
+        if cc in local_templates:
+            queries.append(local_templates[cc])
+
+        # Search major EU single-market languages automatically when destination is in the EU.
+        if is_eu_area(cc):
+            for code in ("DE", "FR", "ES"):
+                if code != cc:
+                    queries.append(local_templates[code])
+
+        return list(dict.fromkeys(queries))
 
     async def discover_offers(
         self,
@@ -131,7 +143,7 @@ class GlobalFinder:
         product: Product,
         preferences: UserPreferences,
         *,
-        max_offers: int = 12,
+        max_offers: int = 25,
         client: httpx.AsyncClient | None = None,
     ) -> list[Offer]:
         country = product.country_code_override or preferences.country_code or self.settings.default_country_code
@@ -140,7 +152,7 @@ class GlobalFinder:
         seen_urls: set[str] = set()
         candidates: list[dict[str, str]] = []
         for q in queries:
-            items = await self.search_searxng(q, limit=12, client=client)
+            items = await self.search_searxng(q, limit=20, client=client)
             for item in items:
                 url = item["url"]
                 if url in seen_urls:
@@ -160,7 +172,7 @@ class GlobalFinder:
                     session,
                     product_name=product.name,
                     identifier=product.identifier,
-                    candidates=candidates[:30],
+                    candidates=candidates[:60],
                 )
                 for m in matches:
                     url = str(m.get("url") or "").strip()

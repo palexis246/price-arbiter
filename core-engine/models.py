@@ -376,6 +376,9 @@ class OptimizationCandidate(BaseModel):
     title: str
     quantity: int
     unit_price: MoneyDecimal
+    raw_unit_price: MoneyDecimal | None = None
+    raw_currency: str | None = None
+    ships_from_country: str | None = None
     goods_subtotal: MoneyDecimal
     discount_total: MoneyDecimal
     shipping_cost: MoneyDecimal

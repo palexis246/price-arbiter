@@ -74,8 +74,60 @@ FALLBACK_RATES_FROM_EUR: dict[str, Decimal] = {
     "CNY": Decimal("7.80"),
     "HKD": Decimal("8.42"),
     "KRW": Decimal("1490.0"),
+    "MXN": Decimal("21.30"),
     "NOK": Decimal("11.75"),
 }
+
+DOMAIN_ORIGIN_COUNTRY: tuple[tuple[str, str], ...] = (
+    (".co.uk", "GB"),
+    (".uk", "GB"),
+    (".com.mx", "MX"),
+    (".mx", "MX"),
+    (".ch", "CH"),
+    (".jp", "JP"),
+    (".co.jp", "JP"),
+    (".cn", "CN"),
+    (".hk", "HK"),
+    (".kr", "KR"),
+    (".ca", "CA"),
+    (".com.au", "AU"),
+    (".au", "AU"),
+    (".us", "US"),
+    (".no", "NO"),
+    (".de", "DE"),
+    (".it", "IT"),
+    (".fr", "FR"),
+    (".es", "ES"),
+    (".nl", "NL"),
+    (".be", "BE"),
+    (".at", "AT"),
+    (".pl", "PL"),
+    (".pt", "PT"),
+    (".se", "SE"),
+    (".dk", "DK"),
+    (".cz", "CZ"),
+    (".ie", "IE"),
+    (".fi", "FI"),
+    (".gr", "GR"),
+    (".hu", "HU"),
+    (".ro", "RO"),
+    (".eu", "EU"),
+)
+
+
+def infer_origin_country(domain: str | None) -> str | None:
+    if not domain:
+        return None
+    dom = domain.strip().lower().rstrip(".")
+    for suffix, code in DOMAIN_ORIGIN_COUNTRY:
+        if dom.endswith(suffix):
+            return code
+    return None
+
+
+def is_eu_area(country_code: str) -> bool:
+    cc = normalize_country(country_code)
+    return cc == "EU" or cc in EU_COUNTRIES
 
 # Conservative EUR thresholds and heuristics for deterministic import estimates.
 EU_DUTY_EXEMPTION_EUR = Decimal("150.00")
@@ -136,7 +188,7 @@ def estimate_import_charges(
         return ImportCharges(est_vat, ZERO, f"origin_unknown_vat_{int(vat_rate * 100)}pct")
 
     same_country = origin == dest
-    both_eu = origin in EU_COUNTRIES and dest in EU_COUNTRIES
+    both_eu = is_eu_area(origin) and is_eu_area(dest)
 
     if same_country or both_eu:
         if vat_included:

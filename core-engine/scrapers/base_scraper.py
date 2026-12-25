@@ -232,7 +232,7 @@ class OfferScraper:
 
             offer.domain = domain
             offer.title = raw.title or offer.title or domain
-            offer.condition = raw.condition or "new"
+            offer.condition = "deposit" if raw.is_deposit else (raw.condition or "new")
             offer.unit_price = localized["unit_price"]
             offer.original_price = raw.original_price
             offer.currency = raw.currency
@@ -242,7 +242,7 @@ class OfferScraper:
             offer.free_shipping_threshold = raw.free_shipping_threshold
             offer.estimated_vat = localized["estimated_vat"]
             offer.estimated_duty = localized["estimated_duty"]
-            offer.ships_from_country = raw.ships_from_country or (store_rule.ships_from_country if store_rule else None)
+            offer.ships_from_country = localized["origin_country"]
             offer.courier = raw.courier or (store_rule.default_courier if store_rule else offer.courier)
             offer.delivery_days = raw.delivery_days if raw.delivery_days is not None else offer.delivery_days
             offer.payment_methods = raw.payment_methods or offer.payment_methods
