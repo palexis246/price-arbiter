@@ -141,7 +141,7 @@ For sites that show a manual verification page in headless browsers, a minimal M
 - **Firefox desktop:** temporarily replace `manifest.json` with `manifest.firefox.json` (which adds `browser_specific_settings.gecko`), open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and select `manifest.json`.
 - **Android (Firefox + Telegram):** use **Share -> Telegram** to send the product URL plus the observed price (for example `11.99 EUR`) directly to your ZeroClaw bot chat; the skill logs it via `POST /api/products/{id}/offers/manual`.
 
-It uses only `activeTab`, `scripting`, and `storage`, never runs in the background, and posts directly to `POST /api/products/{id}/offers/manual`. For remote access outside localhost, put Price Arbiter behind a private VPN (such as Tailscale or WireGuard) and set `API_KEY`.
+It uses only `activeTab`, `scripting`, and `storage`, never runs in the background, reads visible JSON-LD (`shippingDetails` included), meta tags, or common buy-box DOM prices, auto-selects the matching tracked product, sends `shipping_known: false` when shipping is left blank (`TBD`), includes a **Track New** button to create a product from the active tab, and posts directly to `POST /api/products/{id}/offers/manual`. For remote access outside localhost, put Price Arbiter behind a private VPN (such as Tailscale or WireGuard) and set `API_KEY`.
 
 ## Testing
 
