@@ -125,13 +125,13 @@ See [`.env.example`](.env.example) for the full list. Key options:
 
 An assistant-agnostic REST skill lives at [`integrations/zeroclaw-skill/price_arbiter.md`](integrations/zeroclaw-skill/price_arbiter.md). Copy it into your local agent's skills directory and point it at your running instance. It enforces strict delegation so the assistant never runs pricing math locally, and lets you log prices observed on `bot_challenge_blocked` stores directly from chat.
 
-## Optional Chrome Extension (One-Click Quick Add)
+## Optional Browser Extension (One-Click Quick Add)
 
 For sites that show a manual verification page in headless browsers, a minimal Manifest V3 popup lives at [`integrations/chrome-extension/`](integrations/chrome-extension/):
 
-1. Open `chrome://extensions` and enable **Developer mode**.
-2. Click **Load unpacked** and select `integrations/chrome-extension/`.
-3. Open a product page in your normal Chrome tab, click the extension icon, confirm the pre-filled price/shipping/currency, and click **Send Offer**.
+- **Chrome / Chromium:** open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `integrations/chrome-extension/`.
+- **Firefox desktop:** temporarily replace `manifest.json` with `manifest.firefox.json` (which adds `browser_specific_settings.gecko`), open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and select `manifest.json`.
+- **Android (Firefox + Telegram):** use **Share -> Telegram** to send the product URL plus the observed price (for example `11.99 EUR`) directly to your ZeroClaw bot chat; the skill logs it via `POST /api/products/{id}/offers/manual`.
 
 It uses only `activeTab`, `scripting`, and `storage`, never runs in the background, and posts directly to `POST /api/products/{id}/offers/manual`. For remote access outside localhost, put Price Arbiter behind a private VPN (such as Tailscale or WireGuard) and set `API_KEY`.
 

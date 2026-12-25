@@ -91,4 +91,5 @@ When replying to the user:
 - Quote `total_cost`, `goods_subtotal`, `shipping_cost`, `estimated_vat`, `estimated_duty`, `discount_total`, and `applied_coupons` verbatim from the JSON response.
 - If `best_unit_deal.quantity > target_qty`, explicitly note that buying the extra unit lowers `effective_unit_cost`.
 - Surface any `excluded_offers` tagged `bot_challenge_blocked` as clickable links so the user can check them directly and reply with the observed price/shipping; when they do, call `POST /api/products/{id}/offers/manual`.
+- When the user shares a bare URL plus price/shipping from a mobile browser share sheet (e.g. `https://store.example/item 11.99 EUR` or `12.65 EUR + 4.90 ship`), look up the matching tracked product via `GET /api/products/summary` (ask only if multiple products are ambiguous) and submit it immediately via `POST /api/products/{id}/offers/manual`.
 - If `exists` is `false` on `/dossier`, offer to call `POST /api/products/{id}/dossier/rebuild`.
