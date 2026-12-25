@@ -363,6 +363,47 @@ class ManualOfferRequest(BaseModel):
     url: str = PydanticField(min_length=8, max_length=1000)
 
 
+class ManualOfferPriceRequest(BaseModel):
+    url: str = PydanticField(min_length=8, max_length=1000)
+    unit_price: Decimal
+    shipping_cost: Decimal = Decimal("0.00")
+    currency: str = "EUR"
+    in_stock: bool = True
+    on_sale: bool = False
+    condition: str = "new"
+    title: str | None = PydanticField(default=None, max_length=400)
+    ships_from_country: str | None = PydanticField(default=None, max_length=8)
+
+    @field_validator("unit_price", "shipping_cost", mode="before")
+    @classmethod
+    def _dec_amount(cls, value: Any) -> Decimal:
+        return to_decimal(value)
+
+    @field_validator("unit_price")
+    @classmethod
+    def _positive_price(cls, value: Decimal) -> Decimal:
+        if value <= ZERO:
+            raise ValueError("unit_price must be greater than zero")
+        return value
+
+    @field_validator("shipping_cost")
+    @classmethod
+    def _non_negative_shipping(cls, value: Decimal) -> Decimal:
+        if value < ZERO:
+            raise ValueError("shipping_cost cannot be negative")
+        return value
+
+    @field_validator("currency")
+    @classmethod
+    def _upper_currency(cls, value: str) -> str:
+        return value.strip().upper() or "EUR"
+
+    @field_validator("ships_from_country")
+    @classmethod
+    def _upper_origin(cls, value: str | None) -> str | None:
+        return value.strip().upper() if value and value.strip() else None
+
+
 class DossierSchema(BaseModel):
     model_config = ConfigDict(extra="ignore")
 

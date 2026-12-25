@@ -102,16 +102,43 @@
     {% else %}
     <p class="text-xs text-slate-500">No eligible offers passed current preference filters.</p>
     {% endif %}
-    <form onsubmit="return addManualOffer(event, {{ product.id }})" class="mt-3 flex gap-2">
+    <form onsubmit="return addManualOffer(event, {{ product.id }})" class="mt-3 grid grid-cols-1 sm:grid-cols-12 gap-2">
       <input
         name="url"
         type="url"
         required
-        placeholder="Add a direct store product URL (e.g. https://store.example/product)"
-        class="flex-1 rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
+        placeholder="Store product URL (leave price blank to scrape automatically)"
+        class="sm:col-span-6 rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
       >
-      <button type="submit" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-100">
-        Add URL
+      <input
+        name="unit_price"
+        type="number"
+        step="0.01"
+        min="0.01"
+        placeholder="Price (opt.)"
+        class="sm:col-span-2 rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
+      >
+      <input
+        name="shipping_cost"
+        type="number"
+        step="0.01"
+        min="0"
+        placeholder="Ship (opt.)"
+        class="sm:col-span-1 rounded-lg bg-slate-950 border border-slate-800 px-2 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
+      >
+      <select
+        name="currency"
+        class="sm:col-span-1 rounded-lg bg-slate-950 border border-slate-800 px-1.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-400"
+      >
+        <option value="EUR">EUR</option>
+        <option value="USD">USD</option>
+        <option value="GBP">GBP</option>
+        <option value="CHF">CHF</option>
+        <option value="MXN">MXN</option>
+        <option value="PLN">PLN</option>
+      </select>
+      <button type="submit" class="sm:col-span-2 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-100">
+        Add Offer
       </button>
     </form>
     {% if optimization.excluded_offers %}
@@ -195,15 +222,28 @@
 <script>
   async function addManualOffer(e, id) {
     e.preventDefault();
-    const input = e.target.url;
-    const url = input.value.trim();
+    const f = e.target;
+    const url = f.url.value.trim();
+    const priceRaw = f.unit_price.value.trim();
+    const shipRaw = f.shipping_cost.value.trim();
+    const currency = f.currency.value || 'EUR';
     try {
-      showToast('Scraping URL...');
-      await postJson(`/api/products/${id}/offers`, { url });
-      input.value = '';
+      if (priceRaw) {
+        showToast('Saving manual offer...');
+        await postJson(`/api/products/${id}/offers/manual`, {
+          url,
+          unit_price: priceRaw,
+          shipping_cost: shipRaw || '0.00',
+          currency,
+        });
+      } else {
+        showToast('Scraping URL...');
+        await postJson(`/api/products/${id}/offers`, { url });
+      }
+      f.reset();
       htmx.ajax('GET', `/partials/products/${id}/detail`, { target: '#detail-panel', swap: 'innerHTML' });
       htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
-      showToast('Offer added.');
+      showToast('Offer saved.');
     } catch (err) {
       showToast(err.message, true);
     }

@@ -176,6 +176,56 @@ async def test_dashboard_and_api_end_to_end(app_instance, db_engine):
         assert dl.json()["deleted"] is True
 
 
+async def test_manual_offer_price_endpoint_and_preservation(app_instance):
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_instance),
+        base_url="http://testserver",
+    ) as client:
+        tp = await client.post(
+            "/api/products/track",
+            json={"name": "Deck Box", "target_qty": 1, "auto_discover": False},
+        )
+        assert tp.status_code == 201
+        pid = tp.json()["id"]
+
+        # EU manual entry (zero import VAT)
+        eu_resp = await client.post(
+            f"/api/products/{pid}/offers/manual",
+            json={
+                "url": "https://games-island.eu/deck-box",
+                "unit_price": "11.99",
+                "shipping_cost": "0.00",
+                "currency": "EUR",
+                "title": "Deck Box EU",
+            },
+        )
+        assert eu_resp.status_code == 201
+        assert eu_resp.json()["converted_unit_price"] == "11.99"
+        assert eu_resp.json()["estimated_vat"] == "0.00"
+        assert eu_resp.json()["ships_from_country"] == "EU"
+        assert eu_resp.json()["extraction_method"] == "manual_entry"
+
+        # Non-EU manual entry (22% IT VAT estimated conservatively)
+        gb_resp = await client.post(
+            f"/api/products/{pid}/offers/manual",
+            json={
+                "url": "https://shop.co.uk/deck-box",
+                "unit_price": "10.00",
+                "shipping_cost": "0.00",
+                "currency": "EUR",
+            },
+        )
+        assert gb_resp.status_code == 201
+        assert gb_resp.json()["ships_from_country"] == "GB"
+        assert gb_resp.json()["estimated_vat"] == "2.20"
+        assert gb_resp.json()["best_offer"]["domain"] == "games-island.eu"
+
+        # Refresh skips manual_entry offers so user-verified prices are preserved
+        ref = await client.post(f"/api/products/{pid}/refresh")
+        assert ref.status_code == 200
+        assert ref.json()["best_offer"]["total_cost"] == "11.99"
+
+
 async def test_optional_api_key_guard():
     cfg = Settings(api_key="top-secret-key", database_path=":memory:", enable_scheduler=False)
     app = create_app(settings=cfg, services=build_services(cfg))

@@ -29,6 +29,7 @@ from models import (
     AskResponse,
     Coupon,
     CouponCreateRequest,
+    ManualOfferPriceRequest,
     ManualOfferRequest,
     Offer,
     OptimizationResult,
@@ -46,6 +47,7 @@ from models import (
 from scrapers.anti_ban import AntiBanRateLimiter, UnsafeURLError, extract_domain, validate_remote_url
 from scrapers.base_scraper import OfferScraper
 from scrapers.fallback_llm import LLMClient, get_or_create_daily_usage
+from scrapers.store_templates import RawOfferData, apply_localization_and_taxes
 
 logger = logging.getLogger(__name__)
 TEMPLATES_DIR = Path(__file__).resolve().parent / "web" / "templates"
@@ -254,6 +256,8 @@ async def refresh_product_pipeline(
 
         offers = session.exec(select(Offer).where(Offer.product_id == product_id)).all()
         for offer in offers:
+            if offer.extraction_method == "manual_entry":
+                continue
             await services.scraper.scrape_offer(
                 offer,
                 session=session,
@@ -641,6 +645,101 @@ def create_app(
             "currency": existing.currency,
             "estimated_vat": format(existing.estimated_vat, "f"),
             "last_error": existing.last_error,
+        }
+
+    @app.post(
+        "/api/products/{product_id}/offers/manual",
+        status_code=status.HTTP_201_CREATED,
+        dependencies=[Depends(verify_api_key)],
+    )
+    async def api_upsert_manual_offer_price(
+        product_id: int,
+        payload: ManualOfferPriceRequest,
+        session: Session = Depends(get_session),
+        svc: AppServices = Depends(get_services),
+    ) -> dict[str, Any]:
+        product = session.get(Product, product_id)
+        if product is None or not product.active:
+            raise HTTPException(status_code=404, detail="Product not found")
+        try:
+            safe_url = validate_remote_url(payload.url, resolve_dns=False)
+        except UnsafeURLError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        prefs = get_or_create_preferences(session, svc.settings)
+        domain = extract_domain(safe_url)
+        country_code = product.country_code_override or prefs.country_code
+        target_currency = (product.currency or prefs.target_currency or svc.settings.default_currency).upper()
+        store_rule = session.get(StoreKnowledge, domain)
+
+        raw = RawOfferData(
+            url=safe_url,
+            domain=domain,
+            title=(payload.title or domain).strip()[:400],
+            unit_price=quantize_money(payload.unit_price),
+            currency=payload.currency,
+            shipping_cost=quantize_money(payload.shipping_cost),
+            in_stock=payload.in_stock,
+            on_sale=payload.on_sale,
+            condition=payload.condition.strip().lower() or "new",
+            ships_from_country=payload.ships_from_country,
+            extraction_method="manual_entry",
+        )
+        try:
+            localized = await apply_localization_and_taxes(
+                raw,
+                session=session,
+                currency_service=svc.currency_service,
+                target_currency=target_currency,
+                dest_country=country_code,
+                store_rule=store_rule,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        now = utcnow()
+        offer = session.exec(
+            select(Offer).where(Offer.product_id == product_id, Offer.url == safe_url)
+        ).first()
+        if offer is None:
+            offer = Offer(product_id=product_id, url=safe_url, domain=domain)
+
+        offer.domain = domain
+        offer.title = (payload.title or offer.title or domain).strip()[:400]
+        offer.condition = raw.condition
+        offer.unit_price = localized["unit_price"]
+        offer.currency = raw.currency
+        offer.converted_unit_price = localized["converted_unit_price"]
+        offer.shipping_cost = localized["shipping_cost"]
+        offer.converted_shipping_cost = localized["converted_shipping_cost"]
+        offer.estimated_vat = localized["estimated_vat"]
+        offer.estimated_duty = localized["estimated_duty"]
+        offer.ships_from_country = localized["origin_country"]
+        offer.in_stock = raw.in_stock
+        offer.on_sale = raw.on_sale
+        offer.extraction_method = "manual_entry"
+        offer.last_error = None
+        offer.last_checked_at = now
+        offer.updated_at = now
+
+        session.add(offer)
+        session.commit()
+        session.refresh(offer)
+
+        opt = _compute_product_optimization(session, product, prefs, svc)
+        return {
+            "id": offer.id,
+            "domain": offer.domain,
+            "url": offer.url,
+            "unit_price": format(offer.unit_price, "f"),
+            "currency": offer.currency,
+            "converted_unit_price": format(offer.converted_unit_price, "f"),
+            "converted_shipping_cost": format(offer.converted_shipping_cost, "f"),
+            "estimated_vat": format(offer.estimated_vat, "f"),
+            "estimated_duty": format(offer.estimated_duty, "f"),
+            "ships_from_country": offer.ships_from_country,
+            "extraction_method": offer.extraction_method,
+            "best_offer": opt.best_for_target_qty.model_dump(mode="json") if opt.best_for_target_qty else None,
         }
 
     @app.get("/api/products/{product_id}/history", dependencies=[Depends(verify_api_key)])

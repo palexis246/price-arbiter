@@ -132,3 +132,17 @@ async def test_daily_token_budget_zero_means_unlimited(session: Session):
 
     cfg = Settings(llm_api_key="test-key", llm_model="test-model", daily_token_budget=0)
     assert has_token_budget(session, cfg, estimated_tokens=9_999_999) is True
+
+
+def test_bot_wall_detector_catches_short_challenge_pages():
+    from scrapers.base_scraper import _is_bot_wall_html
+
+    interstitial = (
+        "<html><head><title>Item</title></head>"
+        "<body>Validating please wait. This site is protected by reCAPTCHA.</body></html>"
+    )
+    assert _is_bot_wall_html(interstitial) is True
+    assert _is_bot_wall_html("<html><head><title>Sicherheitscheck</title></head><body></body></html>") is True
+
+    normal_product = "<html><body>" + ("Great product specs. " * 40) + "Protected by reCAPTCHA.</body></html>"
+    assert _is_bot_wall_html(normal_product) is False

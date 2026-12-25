@@ -31,6 +31,25 @@ Set the base URL of your self-hosted backend in your local environment (default 
 - **Force refresh for one product:** `POST /api/products/{id}/refresh?discover=false`
   Set `discover=true` to run a fresh SearXNG discovery pass before scraping.
 - **Inspect all evaluated offers & exclusions:** `GET /api/products/{id}/offers`
+- **Add a direct store URL (scrape automatically):** `POST /api/products/{id}/offers`
+  Body:
+  ```json
+  { "url": "https://store.example/product" }
+  ```
+- **Record a user-observed price (for stores behind `bot_challenge_blocked`):** `POST /api/products/{id}/offers/manual`
+  Body:
+  ```json
+  {
+    "url": "https://store.example/product",
+    "unit_price": "12.65",
+    "shipping_cost": "0.00",
+    "currency": "EUR",
+    "in_stock": true,
+    "title": "Optional product title",
+    "ships_from_country": null
+  }
+  ```
+  Manual entries are preserved during automatic refreshes and still run through FX conversion, VAT/duty estimation, coupons, and optimization.
 - **30-day price history:** `GET /api/products/{id}/history?days=30`
 - **Read technical dossier:** `GET /api/products/{id}/dossier`
 - **Rebuild technical dossier:** `POST /api/products/{id}/dossier/rebuild`
@@ -71,4 +90,5 @@ Set the base URL of your self-hosted backend in your local environment (default 
 When replying to the user:
 - Quote `total_cost`, `goods_subtotal`, `shipping_cost`, `estimated_vat`, `estimated_duty`, `discount_total`, and `applied_coupons` verbatim from the JSON response.
 - If `best_unit_deal.quantity > target_qty`, explicitly note that buying the extra unit lowers `effective_unit_cost`.
+- Surface any `excluded_offers` tagged `bot_challenge_blocked` as clickable links so the user can check them directly and reply with the observed price/shipping; when they do, call `POST /api/products/{id}/offers/manual`.
 - If `exists` is `false` on `/dossier`, offer to call `POST /api/products/{id}/dossier/rebuild`.

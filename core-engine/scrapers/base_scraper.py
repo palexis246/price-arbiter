@@ -11,7 +11,7 @@ from engine.currency import CurrencyService
 from models import ZERO, Offer, StoreKnowledge, utcnow
 from discovery.global_finder import is_non_product_url
 from scrapers.anti_ban import BLOCKED_RESOURCE_TYPES, AntiBanRateLimiter, extract_domain, validate_remote_url
-from scrapers.fallback_llm import LLMClient, TokenBudgetExceededError
+from scrapers.fallback_llm import LLMClient, TokenBudgetExceededError, clean_html_for_llm
 from scrapers.store_templates import (
     RawOfferData,
     apply_destination_localization,
@@ -42,7 +42,13 @@ _BOT_WALL_MARKERS: tuple[str, ...] = (
 
 def _is_bot_wall_html(html: str) -> bool:
     lowered = html[:12_000].lower()
-    return any(marker in lowered for marker in _BOT_WALL_MARKERS)
+    if any(marker in lowered for marker in _BOT_WALL_MARKERS):
+        return True
+    # Catch short interstitial verification pages (e.g. "Validating please wait" + reCAPTCHA).
+    compact = clean_html_for_llm(html, max_chars=600).lower()
+    if len(compact) < 500 and ("recaptcha" in compact or "validating" in compact):
+        return True
+    return False
 
 
 def _build_raw_from_llm(data: dict[str, Any], url: str, domain: str, fallback_currency: str) -> RawOfferData | None:

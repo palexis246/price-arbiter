@@ -104,6 +104,8 @@ See [`.env.example`](.env.example) for the full list. Key options:
 - `POST /api/products/track`: add a product and optionally queue SearXNG discovery.
 - `POST /api/products/{id}/refresh?discover=false`: re-scrape offers, snapshot price, evaluate alert.
 - `GET /api/products/{id}/offers`: full optimization output including excluded offers and reasons.
+- `POST /api/products/{id}/offers`: add a direct store URL and scrape it automatically.
+- `POST /api/products/{id}/offers/manual`: save a user-observed price/shipping/currency (preserved across refreshes and processed through FX, VAT/duty, and coupon math).
 - `GET /api/products/{id}/history?days=30`: time series of landed prices and averages.
 - `POST /api/products/{id}/coupons`: attach a store or product coupon rule.
 - `GET /api/products/{id}/dossier` / `POST /api/products/{id}/dossier/rebuild`: technical summary from PDFs and reviews.
@@ -121,7 +123,17 @@ See [`.env.example`](.env.example) for the full list. Key options:
 
 ## Optional ZeroClaw / Telegram Skill
 
-An assistant-agnostic REST skill lives at [`integrations/zeroclaw-skill/price_arbiter.md`](integrations/zeroclaw-skill/price_arbiter.md). Copy it into your local agent's skills directory and point it at your running instance. It enforces strict delegation so the assistant never runs pricing math locally.
+An assistant-agnostic REST skill lives at [`integrations/zeroclaw-skill/price_arbiter.md`](integrations/zeroclaw-skill/price_arbiter.md). Copy it into your local agent's skills directory and point it at your running instance. It enforces strict delegation so the assistant never runs pricing math locally, and lets you log prices observed on `bot_challenge_blocked` stores directly from chat.
+
+## Optional Chrome Extension (One-Click Quick Add)
+
+For sites that show a manual verification page in headless browsers, a minimal Manifest V3 popup lives at [`integrations/chrome-extension/`](integrations/chrome-extension/):
+
+1. Open `chrome://extensions` and enable **Developer mode**.
+2. Click **Load unpacked** and select `integrations/chrome-extension/`.
+3. Open a product page in your normal Chrome tab, click the extension icon, confirm the pre-filled price/shipping/currency, and click **Send Offer**.
+
+It uses only `activeTab`, `scripting`, and `storage`, never runs in the background, and posts directly to `POST /api/products/{id}/offers/manual`. For remote access outside localhost, put Price Arbiter behind a private VPN (such as Tailscale or WireGuard) and set `API_KEY`.
 
 ## Testing
 
