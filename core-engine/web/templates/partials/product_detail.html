@@ -190,12 +190,26 @@
                 <span class="px-1.5 py-0.5 rounded bg-emerald-400/15 border border-emerald-400/30 text-emerald-300 text-[10px]">#1</span>
                 {% endif %}
                 <a href="{{ c.url }}" target="_blank" rel="noopener noreferrer" class="text-emerald-300 hover:underline">{{ c.domain }}</a>
+                {% if c.detected_language %}
+                <span class="px-1.5 py-0.5 rounded bg-sky-950/60 border border-sky-800/60 text-sky-300 text-[10px]">{{ c.detected_language }}</span>
+                {% endif %}
+              </div>
+              <div class="flex flex-wrap items-center gap-1 mt-1">
+                <span class="px-1.5 py-0.5 rounded text-[10px] border {% if c.confidence_tier in ['verified_manual', 'high'] %}bg-emerald-400/10 border-emerald-400/30 text-emerald-300{% elif c.confidence_tier == 'low' %}bg-rose-950/50 border-rose-800/60 text-rose-300{% else %}bg-slate-900 border-slate-700/80 text-slate-400{% endif %}">
+                  {{ c.confidence_label }}
+                </span>
+                {% if c.is_cross_customs_ship_unknown %}
+                <span class="px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-700/60 text-amber-300 text-[10px]" title="Non-EU offer: international shipping and carrier clearance fee are not included yet">Int'l ship + fee TBD</span>
+                {% endif %}
+                {% if c.is_stale %}
+                <span class="px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-700/60 text-amber-300 text-[10px]">Stale &gt;24h</span>
+                {% endif %}
+                {% if 'price_outlier_check_variant' in c.notes %}
+                <span class="px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-700/60 text-amber-300 text-[10px]">Check variant</span>
+                {% endif %}
               </div>
               {% if c.applied_coupons %}
               <div class="text-[10px] text-emerald-400/80 mt-0.5">{{ c.applied_coupons | join(', ') }}</div>
-              {% endif %}
-              {% if 'price_outlier_check_variant' in c.notes %}
-              <span class="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-700/60 text-amber-300 text-[10px]">Check variant</span>
               {% endif %}
             </td>
             <td class="py-2.5 px-3 text-slate-400">{{ c.ships_from_country or '-' }}</td>

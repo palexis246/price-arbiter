@@ -21,6 +21,7 @@ SQLITE_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("offers", "gtin", "VARCHAR(64)"),
     ("offers", "promo_hints", "TEXT NOT NULL DEFAULT '[]'"),
     ("offers", "variant_flag", "VARCHAR(64)"),
+    ("user_preferences", "preferred_languages", "TEXT NOT NULL DEFAULT '[]'"),
 )
 
 

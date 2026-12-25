@@ -83,7 +83,8 @@ Set the base URL of your self-hosted backend in your local environment (default 
     "blocked_couriers": [],
     "blocked_domains": [],
     "max_delivery_days": null,
-    "allow_refurbished": false
+    "allow_refurbished": false,
+    "preferred_languages": []
   }
   ```
 - **Add a coupon for a tracked product:** `POST /api/products/{id}/coupons`
@@ -97,6 +98,9 @@ Set the base URL of your self-hosted backend in your local environment (default 
 When replying to the user:
 - Quote `total_cost`, `goods_subtotal`, `shipping_cost`, `estimated_vat`, `estimated_duty`, `discount_total`, and `applied_coupons` verbatim from the JSON response.
 - If `shipping_known` is `false`, explicitly state that shipping was not published by the store and must be checked at checkout (do not call it "free shipping").
+- Quote `confidence_label` and `detected_language` (when present) for each offer.
+- If `is_cross_customs_ship_unknown` is `true`, warn that international shipping and carrier clearance fees are not included yet.
+- If `is_stale` is `true`, warn that the offer has not been refreshed in over 24 hours.
 - If `notes` contains `price_outlier_check_variant`, warn the user to verify the listing is a single unit of the exact product before buying.
 - Never apply or present unverified `promo_hints` as confirmed discounts.
 - If `best_unit_deal.quantity > target_qty`, explicitly note that buying the extra unit lowers `effective_unit_cost`.

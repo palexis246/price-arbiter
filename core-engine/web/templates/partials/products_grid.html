@@ -70,6 +70,9 @@
           {% if p.best_offer.ships_from_country %}
           <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-400">{{ p.best_offer.ships_from_country }}</span>
           {% endif %}
+          {% if p.best_offer.detected_language %}
+          <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-950/60 border border-sky-800/60 text-sky-300">{{ p.best_offer.detected_language }}</span>
+          {% endif %}
           {% if p.best_offer.raw_currency and p.best_offer.raw_currency != p.currency %}
           <span class="text-[11px] font-mono text-slate-500">{{ p.best_offer.raw_unit_price }} {{ p.best_offer.raw_currency }}</span>
           {% endif %}
@@ -85,8 +88,19 @@
           {% if (p.best_offer.discount_total | float) > 0 %}
           <span class="text-emerald-300">-{{ p.best_offer.discount_total }}</span>
           {% endif %}
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+          <span class="px-1.5 py-0.5 rounded text-[10px] font-mono border {% if p.best_offer.confidence_tier in ['verified_manual', 'high'] %}bg-emerald-400/10 border-emerald-400/30 text-emerald-300{% elif p.best_offer.confidence_tier == 'low' %}bg-rose-950/50 border-rose-800/60 text-rose-300{% else %}bg-slate-900 border-slate-700/80 text-slate-300{% endif %}">
+            {{ p.best_offer.confidence_label }}
+          </span>
+          {% if p.best_offer.is_cross_customs_ship_unknown %}
+          <span class="px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-700/60 text-amber-300 text-[10px] font-mono" title="Non-EU offer: international shipping and carrier clearance fee are not included yet">Int'l ship + fee TBD</span>
+          {% endif %}
+          {% if p.best_offer.is_stale %}
+          <span class="px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-700/60 text-amber-300 text-[10px] font-mono">Stale &gt;24h</span>
+          {% endif %}
           {% if 'price_outlier_check_variant' in p.best_offer.notes %}
-          <span class="px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-700/60 text-amber-300 text-[10px]">Check variant</span>
+          <span class="px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-700/60 text-amber-300 text-[10px] font-mono">Check variant</span>
           {% endif %}
         </div>
       </div>

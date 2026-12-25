@@ -203,6 +203,16 @@
               class="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
             >
           </div>
+          <div>
+            <label class="block text-[11px] text-slate-400 mb-1">Preferred languages (blank = all)</label>
+            <input
+              name="preferred_languages"
+              type="text"
+              value="{{ preferences.preferred_languages | join(', ') }}"
+              placeholder="e.g. IT, EN"
+              class="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 uppercase focus:outline-none focus:border-emerald-400"
+            >
+          </div>
           <div class="space-y-2 pt-1 text-xs text-slate-300">
             <label class="flex items-center gap-2.5 cursor-pointer">
               <input name="require_paypal" type="checkbox" {% if preferences.require_paypal %}checked{% endif %} class="accent-emerald-400 rounded">
@@ -438,6 +448,7 @@
       max_delivery_days: f.max_delivery_days.value ? parseInt(f.max_delivery_days.value, 10) : null,
       blocked_domains: splitList(f.blocked_domains.value),
       blocked_couriers: splitList(f.blocked_couriers.value),
+      preferred_languages: splitList(f.preferred_languages.value).map((s) => s.toUpperCase()),
       require_paypal: f.require_paypal.checked,
       allow_refurbished: f.allow_refurbished.checked,
     };

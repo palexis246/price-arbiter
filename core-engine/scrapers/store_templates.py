@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from urllib.parse import unquote
 
 from bs4 import BeautifulSoup
 from sqlmodel import Session
@@ -341,6 +342,29 @@ def extract_promo_hints(html: str, domain: str) -> list[dict[str, Any]]:
             if len(hints) >= 3:
                 return hints
     return hints
+
+
+_LANGUAGE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("IT", re.compile(r"\b(?:ita|italiano|italian|versione\s+italiana|preordine)\b", re.IGNORECASE)),
+    ("DE", re.compile(r"\b(?:deutsch|deutsche\s+version|german|ger|deu|vorbestellung)\b", re.IGNORECASE)),
+    ("EN", re.compile(r"\b(?:english|englisch|eng|ingles|ingl[eé]s|anglais)\b", re.IGNORECASE)),
+    ("FR", re.compile(r"\b(?:fran[cç]ais|french|franz[oö]sisch|fra)\b", re.IGNORECASE)),
+    ("ES", re.compile(r"\b(?:espa[nñ]ol|spanish|spanisch|castellano|esp)\b", re.IGNORECASE)),
+    ("JP", re.compile(r"\b(?:japanese|japanisch|giapponese|jpn|ocg)\b", re.IGNORECASE)),
+)
+
+
+def detect_offer_language(offer_title: str, offer_url: str) -> str | None:
+    """Detect explicit product edition language(s) from title and decoded URL slug."""
+    decoded_url = unquote(offer_url or "")
+    sample = f"{offer_title or ''} {decoded_url}".replace("-", " ").replace("_", " ").replace("/", " ")
+    matched: list[str] = []
+    for code, pattern in _LANGUAGE_PATTERNS:
+        if pattern.search(sample):
+            matched.append(code)
+    if not matched:
+        return None
+    return "/".join(matched)
 
 
 def detect_variant_mismatch(product_name: str, offer_title: str, offer_url: str) -> str | None:

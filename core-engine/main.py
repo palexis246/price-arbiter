@@ -215,6 +215,7 @@ def _compute_product_optimization(
         target_currency=target_currency,
         product_id=product.id,
         fx_rates=fx_map,
+        dest_country=product.country_code_override or prefs.country_code,
     )
 
 
@@ -1357,6 +1358,8 @@ def create_app(
                 value = [extract_domain(str(d)) for d in value if str(d).strip()]
             elif key == "blocked_couriers" and value is not None:
                 value = [str(c).strip() for c in value if str(c).strip()]
+            elif key == "preferred_languages" and value is not None:
+                value = list(dict.fromkeys(str(lang).strip().upper() for lang in value if str(lang).strip()))
             setattr(prefs, key, value)
         prefs.updated_at = utcnow()
         session.add(prefs)

@@ -107,6 +107,7 @@ class UserPreferences(SQLModel, table=True):
     blocked_domains: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
     max_delivery_days: int | None = Field(default=None)
     allow_refurbished: bool = Field(default=False)
+    preferred_languages: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
     updated_at: datetime = Field(default_factory=utcnow)
 
 
@@ -314,11 +315,19 @@ class PreferencesUpdateRequest(BaseModel):
     blocked_domains: list[str] | None = None
     max_delivery_days: int | None = PydanticField(default=None, ge=0, le=180)
     allow_refurbished: bool | None = None
+    preferred_languages: list[str] | None = None
 
     @field_validator("country_code", "target_currency")
     @classmethod
     def _upper(cls, value: str | None) -> str | None:
         return value.strip().upper() if value and value.strip() else None
+
+    @field_validator("preferred_languages")
+    @classmethod
+    def _upper_langs(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        return list(dict.fromkeys(str(v).strip().upper() for v in value if str(v).strip()))
 
 
 class CouponCreateRequest(BaseModel):
@@ -461,6 +470,11 @@ class OptimizationCandidate(BaseModel):
     payment_methods: list[str] = PydanticField(default_factory=list)
     condition: str = "new"
     variant_flag: str | None = None
+    detected_language: str | None = None
+    confidence_tier: str = "unverified"
+    confidence_label: str = "Unverified"
+    is_stale: bool = False
+    is_cross_customs_ship_unknown: bool = False
     notes: list[str] = PydanticField(default_factory=list)
 
 

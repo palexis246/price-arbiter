@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from itertools import permutations
 from statistics import median
 from typing import Iterable
 
+from engine.currency import is_eu_area, normalize_country
 from models import (
     ZERO,
     Coupon,
@@ -18,10 +19,37 @@ from models import (
     quantize_money,
     utcnow,
 )
+from scrapers.store_templates import detect_offer_language
 
 MAX_COMBO_SIZE = 3
 MAX_STACKABLE_POOL = 6
 HUNDRED = Decimal("100")
+STALE_OFFER_HOURS = 24
+
+
+def _compute_confidence(offer: Offer) -> tuple[str, str]:
+    method = (offer.extraction_method or "").strip().lower()
+    if method == "manual_entry":
+        return (
+            ("verified_manual", "Manual (verified)")
+            if offer.shipping_known
+            else ("manual_ship_tbd", "Manual (ship TBD)")
+        )
+    if method == "json_ld":
+        return (
+            ("high", "JSON-LD + ship known")
+            if offer.shipping_known
+            else ("medium", "JSON-LD (ship TBD)")
+        )
+    if method == "meta_template":
+        return (
+            ("medium", "Meta + ship known")
+            if offer.shipping_known
+            else ("medium", "Meta (ship TBD)")
+        )
+    if method == "llm_fallback":
+        return ("low", "LLM fallback (verify)")
+    return ("unverified", "Unverified")
 
 
 def _normalize_domain(domain: str) -> str:
@@ -53,6 +81,14 @@ def _check_preferences(
 
     if offer.variant_flag:
         reasons.append(offer.variant_flag)
+
+    if prefs.preferred_languages:
+        allowed = {l.strip().upper() for l in prefs.preferred_languages if str(l).strip()}
+        detected = detect_offer_language(offer.title or "", offer.url or "")
+        if allowed and detected:
+            parts = set(detected.split("/"))
+            if not (parts & allowed):
+                reasons.append(f"language_disallowed:{detected}")
 
     for blocked in prefs.blocked_domains or []:
         if _domain_matches(offer.domain, blocked):
@@ -292,6 +328,7 @@ def evaluate_offer_best_combo(
     target_currency: str,
     now: datetime,
     fx_rates: dict[str, Decimal] | None = None,
+    dest_country: str = "",
 ) -> OptimizationCandidate:
     unit_price = quantize_money(
         offer.converted_unit_price if offer.converted_unit_price > ZERO else offer.unit_price
@@ -335,6 +372,28 @@ def evaluate_offer_best_combo(
         if not offer.shipping_known:
             notes.append("shipping_unknown")
 
+        origin_cc = normalize_country(offer.ships_from_country or store_rule.ships_from_country)
+        dest_cc = normalize_country(dest_country)
+        is_cross_customs_ship_unknown = bool(
+            not offer.shipping_known
+            and origin_cc
+            and dest_cc
+            and origin_cc != dest_cc
+            and not (is_eu_area(origin_cc) and is_eu_area(dest_cc))
+        )
+        if is_cross_customs_ship_unknown:
+            notes.append("cross_border_shipping_and_carrier_fee_tbd")
+
+        is_stale = bool(
+            offer.last_checked_at is not None
+            and (ensure_utc(now) - ensure_utc(offer.last_checked_at)) > timedelta(hours=STALE_OFFER_HOURS)
+        )
+        if is_stale:
+            notes.append("stale_offer_gt_24h")
+
+        conf_tier, conf_label = _compute_confidence(offer)
+        detected_lang = detect_offer_language(offer.title or "", offer.url or "")
+
         payment_methods = sorted(
             {m.strip() for m in (offer.payment_methods or [])} | {m.strip() for m in (store_rule.payment_methods or [])}
         )
@@ -366,6 +425,11 @@ def evaluate_offer_best_combo(
             payment_methods=payment_methods,
             condition=offer.condition,
             variant_flag=offer.variant_flag,
+            detected_language=detected_lang,
+            confidence_tier=conf_tier,
+            confidence_label=conf_label,
+            is_stale=is_stale,
+            is_cross_customs_ship_unknown=is_cross_customs_ship_unknown,
             notes=notes,
         )
 
@@ -393,10 +457,12 @@ def optimize_offers(
     product_id: int | None = None,
     now: datetime | None = None,
     fx_rates: dict[str, Decimal] | None = None,
+    dest_country: str | None = None,
 ) -> OptimizationResult:
     """Deterministic combinatorial optimizer (pure Python + Decimal, zero AI)."""
     eval_time = now or utcnow()
     currency = (target_currency or preferences.target_currency or "EUR").strip().upper()
+    resolved_dest = dest_country or preferences.country_code or ""
     qty_base = max(1, target_qty)
     quantities = [qty_base + offset for offset in range(max(0, max_extra_qty) + 1)]
     coupon_list = list(coupons)
@@ -423,6 +489,7 @@ def optimize_offers(
                     target_currency=currency,
                     now=eval_time,
                     fx_rates=fx_rates,
+                    dest_country=resolved_dest,
                 )
             )
 

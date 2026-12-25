@@ -104,6 +104,25 @@ def test_sqlite_schema_migration_on_legacy_db(tmp_path: Path):
     con.execute(
         "INSERT INTO offers (id, product_id, url, domain, updated_at) VALUES (1, 1, 'https://a.example/p', 'a.example', '2026-01-01')"
     )
+    con.execute(
+        """
+        CREATE TABLE user_preferences (
+            id INTEGER PRIMARY KEY,
+            postal_code VARCHAR(24) NOT NULL DEFAULT '16121',
+            country_code VARCHAR(8) NOT NULL DEFAULT 'IT',
+            target_currency VARCHAR(8) NOT NULL DEFAULT 'EUR',
+            require_paypal BOOLEAN NOT NULL DEFAULT 0,
+            blocked_couriers TEXT NOT NULL DEFAULT '[]',
+            blocked_domains TEXT NOT NULL DEFAULT '[]',
+            max_delivery_days INTEGER,
+            allow_refurbished BOOLEAN NOT NULL DEFAULT 0,
+            updated_at DATETIME NOT NULL
+        );
+        """
+    )
+    con.execute(
+        "INSERT INTO user_preferences (id, updated_at) VALUES (1, '2026-01-01')"
+    )
     con.commit()
     con.close()
 
@@ -115,6 +134,7 @@ def test_sqlite_schema_migration_on_legacy_db(tmp_path: Path):
     with Session(engine) as sess:
         prod = sess.get(Product, 1)
         off = sess.get(Offer, 1)
+        prefs = sess.get(UserPreferences, 1)
         assert prod is not None
         assert prod.original_query is None
         assert off is not None
@@ -122,6 +142,8 @@ def test_sqlite_schema_migration_on_legacy_db(tmp_path: Path):
         assert off.gtin is None
         assert off.promo_hints == []
         assert off.variant_flag is None
+        assert prefs is not None
+        assert prefs.preferred_languages == []
 
 
 def test_deterministic_and_llm_product_normalization(session):
@@ -569,3 +591,65 @@ def test_currency_origins_wrong_title_and_multilang_display_guards():
         )
         == "variant_mismatch:display_or_bundle"
     )
+
+
+def test_confidence_tiers_language_detection_stale_and_cross_border_warning():
+    from datetime import datetime, timedelta, timezone
+    from scrapers.store_templates import detect_offer_language
+
+    assert detect_offer_language("Deck", "https://games-island.eu/Hero-Force-Deutsch-All-Foil") == "DE"
+    assert detect_offer_language("Deck", "https://junksplayground.de/Hero-Force/Deutsch/Englisch") == "DE/EN"
+    assert detect_offer_language("Deck", "https://amazon.es/ESPA%C3%91OL/dp/B123") == "ES"
+    assert detect_offer_language("Preordine Deck", "https://mangayo.it/hero-force-ita") == "IT"
+    assert detect_offer_language("Structure Deck All-Foil Edition", "https://phoenix-feather.eu/hero-force") is None
+
+    now = datetime(2026, 12, 25, 22, 0, tzinfo=timezone.utc)
+    offers = [
+        Offer(
+            id=1, product_id=1, url="https://us.com/p", domain="us.com",
+            title="Hero Force English", unit_price=Decimal("15.00"), converted_unit_price=Decimal("15.00"),
+            ships_from_country="US", shipping_known=False, extraction_method="json_ld",
+            last_checked_at=now - timedelta(hours=30),
+        ),
+        Offer(
+            id=2, product_id=1, url="https://de.de/p", domain="de.de",
+            title="Hero Force Deutsch", unit_price=Decimal("18.00"), converted_unit_price=Decimal("18.00"),
+            ships_from_country="DE", shipping_known=True, extraction_method="manual_entry",
+            last_checked_at=now - timedelta(hours=1),
+        ),
+        Offer(
+            id=3, product_id=1, url="https://fr.fr/p", domain="fr.fr",
+            title="Hero Force Francais", unit_price=Decimal("16.00"), converted_unit_price=Decimal("16.00"),
+            ships_from_country="FR", shipping_known=False, extraction_method="llm_fallback",
+            last_checked_at=now - timedelta(hours=1),
+        ),
+    ]
+    res = optimize_offers(
+        offers, [], {}, _prefs(), target_qty=1, max_extra_qty=0, now=now, dest_country="IT"
+    )
+    by_dom = {c.domain: c for c in res.candidates}
+    assert by_dom["us.com"].confidence_tier == "medium"
+    assert by_dom["us.com"].is_stale is True
+    assert by_dom["us.com"].is_cross_customs_ship_unknown is True
+    assert "stale_offer_gt_24h" in by_dom["us.com"].notes
+    assert "cross_border_shipping_and_carrier_fee_tbd" in by_dom["us.com"].notes
+    assert by_dom["us.com"].detected_language == "EN"
+
+    assert by_dom["de.de"].confidence_tier == "verified_manual"
+    assert by_dom["de.de"].confidence_label == "Manual (verified)"
+    assert by_dom["de.de"].is_stale is False
+    assert by_dom["de.de"].is_cross_customs_ship_unknown is False
+
+    assert by_dom["fr.fr"].confidence_tier == "low"
+    assert by_dom["fr.fr"].is_cross_customs_ship_unknown is False
+
+    # Language preference filters out explicit non-matching languages while keeping ambiguous/matching ones
+    prefs_it_en = _prefs()
+    prefs_it_en.preferred_languages = ["IT", "EN"]
+    res_filtered = optimize_offers(
+        offers, [], {}, prefs_it_en, target_qty=1, max_extra_qty=0, now=now, dest_country="IT"
+    )
+    assert "https://de.de/p" in res_filtered.excluded_offers
+    assert "language_disallowed:DE" in res_filtered.excluded_offers["https://de.de/p"]
+    assert "https://fr.fr/p" in res_filtered.excluded_offers
+    assert any(c.domain == "us.com" for c in res_filtered.candidates)

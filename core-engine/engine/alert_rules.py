@@ -246,10 +246,16 @@ async def send_discovery_summary_telegram(
             else "ship TBD"
         )
         safe_url = html.escape(best_offer.url, quote=True)
+        lang_txt = f", lang {html.escape(best_offer.detected_language)}" if best_offer.detected_language else ""
         lines.append(
             f"Best: <b>{best_offer.total_cost} {html.escape(best_offer.currency)}</b> "
-            f'on <a href="{safe_url}">{html.escape(best_offer.domain)}</a> ({ship_txt})'
+            f'on <a href="{safe_url}">{html.escape(best_offer.domain)}</a> '
+            f"({ship_txt}{lang_txt}; {html.escape(best_offer.confidence_label)})"
         )
+        if best_offer.is_cross_customs_ship_unknown:
+            lines.append("Note: non-EU offer; international shipping and carrier clearance fee are not included yet.")
+        if best_offer.is_stale:
+            lines.append("Note: price snapshot is older than 24h.")
         if "price_outlier_check_variant" in best_offer.notes:
             lines.append("Warning: price outlier, verify single-unit variant.")
     else:
