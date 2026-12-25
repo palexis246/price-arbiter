@@ -359,6 +359,10 @@ class CouponCreateRequest(BaseModel):
         return value.strip().upper()
 
 
+class ManualOfferRequest(BaseModel):
+    url: str = PydanticField(min_length=8, max_length=1000)
+
+
 class DossierSchema(BaseModel):
     model_config = ConfigDict(extra="ignore")
 

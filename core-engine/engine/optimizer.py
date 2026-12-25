@@ -48,7 +48,7 @@ def _check_preferences(
 
     effective_unit = offer.converted_unit_price if offer.converted_unit_price > ZERO else offer.unit_price
     if effective_unit <= ZERO:
-        reasons.append("price_unavailable")
+        reasons.append(offer.last_error or "price_unavailable")
 
     for blocked in prefs.blocked_domains or []:
         if _domain_matches(offer.domain, blocked):

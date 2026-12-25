@@ -117,7 +117,7 @@ def record_token_usage(
     return usage
 
 
-def clean_html_for_llm(raw_html: str, *, max_chars: int = 18_000) -> str:
+def clean_html_for_llm(raw_html: str, *, max_chars: int = 8_000) -> str:
     """Strip scripts, styles, SVGs, comments, and noise while keeping product text."""
     soup = BeautifulSoup(raw_html, "html.parser")
     for tag in soup.find_all(["script", "style", "svg", "noscript", "iframe", "canvas", "link", "meta"]):

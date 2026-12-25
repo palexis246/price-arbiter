@@ -9,6 +9,7 @@ from sqlmodel import Session
 from config import Settings
 from engine.currency import CurrencyService
 from models import ZERO, Offer, StoreKnowledge, utcnow
+from discovery.global_finder import is_non_product_url
 from scrapers.anti_ban import BLOCKED_RESOURCE_TYPES, AntiBanRateLimiter, extract_domain, validate_remote_url
 from scrapers.fallback_llm import LLMClient, TokenBudgetExceededError
 from scrapers.store_templates import (
@@ -24,6 +25,21 @@ from scrapers.store_templates import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+_BOT_WALL_MARKERS: tuple[str, ...] = (
+    "enter the characters you see below",
+    "sorry, we just need to make sure you're not a robot",
+    "verify you are human",
+    "enable javascript and cookies to continue",
+    "just a moment...",
+    "attention required! | cloudflare",
+)
+
+
+def _is_bot_wall_html(html: str) -> bool:
+    lowered = html[:12_000].lower()
+    return any(marker in lowered for marker in _BOT_WALL_MARKERS)
 
 
 def _build_raw_from_llm(data: dict[str, Any], url: str, domain: str, fallback_currency: str) -> RawOfferData | None:
@@ -156,6 +172,9 @@ class OfferScraper:
             return raw
 
         if self.llm_client.enabled:
+            if is_non_product_url(url) or _is_bot_wall_html(html):
+                logger.info("Skipping LLM HTML fallback for non-product or bot-wall page: %s", url)
+                return None
             try:
                 data = await self.llm_client.extract_offer_from_html(
                     session,

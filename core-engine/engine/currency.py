@@ -115,13 +115,34 @@ DOMAIN_ORIGIN_COUNTRY: tuple[tuple[str, str], ...] = (
 )
 
 
-def infer_origin_country(domain: str | None) -> str | None:
-    if not domain:
-        return None
-    dom = domain.strip().lower().rstrip(".")
-    for suffix, code in DOMAIN_ORIGIN_COUNTRY:
-        if dom.endswith(suffix):
-            return code
+CURRENCY_ORIGIN_COUNTRY: dict[str, str] = {
+    "MXN": "MX",
+    "GBP": "GB",
+    "CHF": "CH",
+    "JPY": "JP",
+    "CAD": "CA",
+    "AUD": "AU",
+    "CNY": "CN",
+    "HKD": "HK",
+    "KRW": "KR",
+    "PLN": "PL",
+    "SEK": "SE",
+    "DKK": "DK",
+    "CZK": "CZ",
+    "NOK": "NO",
+}
+
+
+def infer_origin_country(domain: str | None, currency: str | None = None) -> str | None:
+    if domain:
+        dom = domain.strip().lower().rstrip(".")
+        for suffix, code in DOMAIN_ORIGIN_COUNTRY:
+            if dom.endswith(suffix):
+                return code
+    if currency:
+        cur = currency.strip().upper()
+        if cur in CURRENCY_ORIGIN_COUNTRY:
+            return CURRENCY_ORIGIN_COUNTRY[cur]
     return None
 
 

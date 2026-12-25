@@ -341,4 +341,26 @@ def test_origin_inference_deposit_detection_and_eu_queries(session):
     from discovery.global_finder import _is_candidate_url_valid
 
     assert _is_candidate_url_valid("https://games-island.eu/en/c/Yu-Gi-Oh", []) is False
+    assert _is_candidate_url_valid("https://thecardvault.co.uk/collections/yu-gi-oh-sealed", []) is False
+    assert _is_candidate_url_valid("https://gamersathart.co.uk/product-category/yugioh/", []) is False
+    assert _is_candidate_url_valid("https://themanashop.ch/it/", []) is False
+    assert _is_candidate_url_valid("https://tierzerogames.com/en-jp", []) is False
     assert _is_candidate_url_valid("https://games-island.eu/YuGiOh-Structure-Deck-Hero-Force-Englisch-All-Foil-Edition", []) is True
+
+    # Currency-based origin fallback on generic .com domains
+    assert infer_origin_country("cartoncitocards.com", "MXN") == "MX"
+    assert infer_origin_country("shop.com", "EUR") is None
+
+    # Failed offers expose their specific scrape error instead of generic price_unavailable
+    err_offer = Offer(
+        id=2,
+        product_id=1,
+        url="https://waf.example/item",
+        domain="waf.example",
+        unit_price=Decimal("0.00"),
+        converted_unit_price=Decimal("0.00"),
+        last_error="http_403",
+        in_stock=True,
+    )
+    err_res = optimize_offers([err_offer], [], {}, _prefs(), max_extra_qty=0)
+    assert "http_403" in err_res.excluded_offers["https://waf.example/item"]

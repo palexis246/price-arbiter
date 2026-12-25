@@ -102,16 +102,32 @@
     {% else %}
     <p class="text-xs text-slate-500">No eligible offers passed current preference filters.</p>
     {% endif %}
+    <form onsubmit="return addManualOffer(event, {{ product.id }})" class="mt-3 flex gap-2">
+      <input
+        name="url"
+        type="url"
+        required
+        placeholder="Add a direct store product URL (e.g. https://store.example/product)"
+        class="flex-1 rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
+      >
+      <button type="submit" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-100">
+        Add URL
+      </button>
+    </form>
     {% if optimization.excluded_offers %}
-    <div class="mt-3 bg-slate-950 border border-slate-800/80 rounded-lg p-3 space-y-1">
-      <div class="text-[11px] font-mono uppercase tracking-wider text-slate-500">Excluded Offers ({{ optimization.excluded_offers | length }})</div>
-      {% for url, reasons in optimization.excluded_offers.items() %}
-      <div class="text-[11px] font-mono text-slate-400 flex flex-wrap gap-x-2">
-        <a href="{{ url }}" target="_blank" rel="noopener noreferrer" class="text-slate-300 hover:underline truncate max-w-md">{{ url }}</a>
-        <span class="text-rose-400/90">[{{ reasons | join(', ') }}]</span>
+    <details class="mt-3 bg-slate-950 border border-slate-800/80 rounded-lg p-3">
+      <summary class="text-[11px] font-mono uppercase tracking-wider text-slate-500 cursor-pointer hover:text-slate-300">
+        Excluded Offers ({{ optimization.excluded_offers | length }})
+      </summary>
+      <div class="mt-2 space-y-1 max-h-56 overflow-y-auto">
+        {% for url, reasons in optimization.excluded_offers.items() %}
+        <div class="text-[11px] font-mono text-slate-400 flex flex-wrap gap-x-2">
+          <a href="{{ url }}" target="_blank" rel="noopener noreferrer" class="text-slate-300 hover:underline truncate max-w-md">{{ url }}</a>
+          <span class="text-rose-400/90">[{{ reasons | join(', ') }}]</span>
+        </div>
+        {% endfor %}
       </div>
-      {% endfor %}
-    </div>
+    </details>
     {% endif %}
   </div>
 
@@ -177,6 +193,23 @@
 </div>
 
 <script>
+  async function addManualOffer(e, id) {
+    e.preventDefault();
+    const input = e.target.url;
+    const url = input.value.trim();
+    try {
+      showToast('Scraping URL...');
+      await postJson(`/api/products/${id}/offers`, { url });
+      input.value = '';
+      htmx.ajax('GET', `/partials/products/${id}/detail`, { target: '#detail-panel', swap: 'innerHTML' });
+      htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
+      showToast('Offer added.');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+    return false;
+  }
+
   async function rebuildDossier(id) {
     try {
       showToast('Building dossier from datasheets and reviews...');

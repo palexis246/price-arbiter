@@ -4,6 +4,8 @@ import logging
 import re
 from typing import Any
 
+from urllib.parse import urlparse
+
 import httpx
 from sqlmodel import Session, select
 
@@ -34,9 +36,21 @@ _TOKEN_RE = re.compile(r"[a-z0-9]{2,}", re.IGNORECASE)
 
 
 _NON_PRODUCT_PATH_RE = re.compile(
-    r"(?:/collections/?$|/categories?/?$|/category/|/c/[^/]+/?$|/search\b|/s\?k=|/blogs?/|/news/|/discover/)",
+    r"(?:/collections/|/categories?/|/category/|/product-category/|/price-guides/|"
+    r"/c/[^/]+|/search\b|/s\?k=|/blogs?/|/news/|/discover/|/price-list)",
     re.IGNORECASE,
 )
+
+_LOCALE_HOME_RE = re.compile(r"^/(?:[a-z]{2}(?:-[a-z]{2})?/?)?$", re.IGNORECASE)
+
+
+def is_non_product_url(url: str) -> bool:
+    parsed = urlparse(url)
+    path = parsed.path or "/"
+    if _LOCALE_HOME_RE.match(path):
+        return True
+    full_path = f"{path}?{parsed.query}" if parsed.query else path
+    return bool(_NON_PRODUCT_PATH_RE.search(full_path))
 
 
 def _is_candidate_url_valid(url: str, blocked_domains: list[str]) -> bool:
@@ -48,7 +62,7 @@ def _is_candidate_url_valid(url: str, blocked_domains: list[str]) -> bool:
     lower_url = url.lower()
     if lower_url.endswith(".pdf"):
         return False
-    if _NON_PRODUCT_PATH_RE.search(lower_url):
+    if is_non_product_url(url):
         return False
 
     domain = extract_domain(url)

@@ -459,7 +459,7 @@ async def apply_localization_and_taxes(
     origin = (
         raw.ships_from_country
         or (store_rule.ships_from_country if store_rule else None)
-        or infer_origin_country(raw.domain)
+        or infer_origin_country(raw.domain, raw.currency)
     )
     norm_origin = normalize_country(origin)
     norm_dest = normalize_country(dest_country)

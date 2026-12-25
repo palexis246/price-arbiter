@@ -29,6 +29,7 @@ from models import (
     AskResponse,
     Coupon,
     CouponCreateRequest,
+    ManualOfferRequest,
     Offer,
     OptimizationResult,
     PreferencesUpdateRequest,
@@ -42,7 +43,7 @@ from models import (
     quantize_money,
     utcnow,
 )
-from scrapers.anti_ban import AntiBanRateLimiter, extract_domain
+from scrapers.anti_ban import AntiBanRateLimiter, UnsafeURLError, extract_domain, validate_remote_url
 from scrapers.base_scraper import OfferScraper
 from scrapers.fallback_llm import LLMClient, get_or_create_daily_usage
 
@@ -591,6 +592,56 @@ def create_app(
         prefs = get_or_create_preferences(session, svc.settings)
         opt = _compute_product_optimization(session, product, prefs, svc)
         return opt.model_dump(mode="json")
+
+    @app.post("/api/products/{product_id}/offers", status_code=status.HTTP_201_CREATED, dependencies=[Depends(verify_api_key)])
+    async def api_add_manual_offer(
+        product_id: int,
+        payload: ManualOfferRequest,
+        session: Session = Depends(get_session),
+        svc: AppServices = Depends(get_services),
+    ) -> dict[str, Any]:
+        product = session.get(Product, product_id)
+        if product is None or not product.active:
+            raise HTTPException(status_code=404, detail="Product not found")
+        try:
+            safe_url = validate_remote_url(payload.url, resolve_dns=False)
+        except UnsafeURLError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        existing = session.exec(
+            select(Offer).where(Offer.product_id == product_id, Offer.url == safe_url)
+        ).first()
+        if existing is None:
+            existing = Offer(
+                product_id=product_id,
+                url=safe_url,
+                domain=extract_domain(safe_url),
+                title=extract_domain(safe_url),
+                currency=product.currency,
+                extraction_method="manual",
+            )
+            session.add(existing)
+            session.commit()
+            session.refresh(existing)
+
+        prefs = get_or_create_preferences(session, svc.settings)
+        await svc.scraper.scrape_offer(
+            existing,
+            session=session,
+            postal_code=product.postal_code_override or prefs.postal_code,
+            country_code=product.country_code_override or prefs.country_code,
+            target_currency=(product.currency or prefs.target_currency or svc.settings.default_currency).upper(),
+        )
+        return {
+            "id": existing.id,
+            "domain": existing.domain,
+            "url": existing.url,
+            "unit_price": format(existing.unit_price, "f"),
+            "converted_unit_price": format(existing.converted_unit_price, "f"),
+            "currency": existing.currency,
+            "estimated_vat": format(existing.estimated_vat, "f"),
+            "last_error": existing.last_error,
+        }
 
     @app.get("/api/products/{product_id}/history", dependencies=[Depends(verify_api_key)])
     async def api_product_history(
