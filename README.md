@@ -38,7 +38,9 @@ flowchart LR
 ## Design Trade-offs
 
 - **Neuro-symbolic split instead of letting an LLM do checkout math.** Models handle noisy unstructured inputs (entity matching, messy HTML fallback, datasheet synthesis). Currency conversion, VAT/duty estimates, coupon stacking, free-shipping thresholds (pre- vs. post-discount), multi-unit break-evens, and 30-day alert rules all run in deterministic Python with `Decimal`.
-- **Custom `DecimalString` column type on SQLite.** SQLite has no true fixed-point numeric type; storing money as `TEXT` avoids binary float rounding drift while keeping deployment down to a single file with WAL mode, `busy_timeout=30000`, `temp_store=MEMORY`, `NullPool` on file-backed connections (preventing `QueuePool` exhaustion during concurrent async scrapes), and a single Uvicorn worker (`--workers 1`).
+- **Custom `DecimalString` column type & additive migrations on SQLite.** SQLite has no true fixed-point numeric type; storing money as `TEXT` avoids binary float rounding drift while keeping deployment down to a single file with WAL mode, `busy_timeout=30000`, `temp_store=MEMORY`, `NullPool` on file-backed connections (preventing `QueuePool` exhaustion during concurrent async scrapes), and a single Uvicorn worker (`--workers 1`). Idempotent additive migrations (`ensure_schema_migrations`) run automatically on startup so existing SQLite databases upgrade cleanly.
+- **Accuracy-first offer hygiene.** Canonical product name normalization (`normalizer.py`) cleans raw queries and enriches missing EAN/UPC/GTIN identifiers from verified retail JSON-LD blocks (checksum-validated). Known price aggregators and generic category pages are excluded before scraping; bulk display/bundle listings and low-overlap category pages are flagged via `variant_flag`; and offers far below or above the median (`< 0.40x` or `> 2.80x` across 3+ eligible offers) carry a `price_outlier_check_variant` warning instead of misleading silently.
+- **Honest shipping & promo handling.** Offers only set `shipping_known=true` when the merchant explicitly states a shipping rate or unconditional free shipping (otherwise the dashboard displays `Ship TBD`). Promo codes are never guessed or scraped from coupon-farm sites: only explicitly labeled codes found verbatim on the merchant's own product page are surfaced as unverified `promo_hints` and are never applied until confirmed by the user.
 - **SQLite FTS5 instead of a vector database.** For per-product technical dossiers (a handful of PDFs and reviews), BM25 keyword search over `unicode61` with query sanitization runs in-process with zero extra containers or embedding costs.
 - **Browserless via CDP (`connect_over_cdp`).** Connecting over the Chrome DevTools Protocol decouples the Python `playwright` package version from the Chromium image tag and keeps the `core-engine` image small without bundled browser binaries.
 - **Concurrent scraping with isolated sessions & per-product locks.** Offer scrapes run concurrently via `asyncio.gather`, each with its own short-lived SQLModel `Session`, while `AntiBanRateLimiter` performs per-domain polite delay and `429`/`403` backoff *before* acquiring the global concurrency semaphore. Per-product `asyncio.Lock` guards prevent duplicate manual refreshes or overlapping APScheduler runs (`coalesce=True`).
@@ -103,14 +105,16 @@ See [`.env.example`](.env.example) for the full list. Key options:
 
 - `GET /health`: runtime status and feature flags.
 - `GET /api/products/summary`: tracked products, best landed offer, 30-day stats.
-- `POST /api/products/track`: add a product and optionally queue SearXNG discovery.
-- `POST /api/products/{id}/refresh?discover=false&background=false`: re-scrape offers, snapshot price, evaluate alert (pass `background=true` to return immediately while scraping runs).
-- `GET /api/products/{id}/offers`: full optimization output including excluded offers and reasons.
+- `POST /api/products/track`: normalize the product name, save `original_query`, and optionally queue SearXNG discovery.
+- `POST /api/products/{id}/normalize`: re-run canonical product name normalization and GTIN enrichment from matched retail listings.
+- `POST /api/products/{id}/refresh?discover=false&background=false`: re-scrape offers, enrich GTIN/canonical name, snapshot price, evaluate alert (pass `background=true` to return immediately while scraping runs).
+- `GET /api/products/{id}/offers`: full optimization output including `shipping_known`, outlier warnings, excluded offers, and reasons.
 - `POST /api/products/{id}/offers`: add a direct store URL and scrape it automatically.
-- `POST /api/products/{id}/offers/manual`: save a user-observed price/shipping/currency (preserved across refreshes, recorded in price history immediately, and processed through FX, VAT/duty, and coupon math).
+- `POST /api/products/{id}/offers/manual`: save a user-observed price/shipping/currency (supports `shipping_known`, preserved across refreshes, recorded in price history immediately, and processed through FX, VAT/duty, and coupon math).
 - `DELETE /api/products/{id}/offers/{offer_id}`: remove a single offer from a tracked product.
 - `GET /api/products/{id}/history?days=30`: time series of landed prices and averages.
 - `POST /api/products/{id}/coupons`: attach a store or product coupon rule.
+- `PATCH /api/coupons/{coupon_id}`: update coupon fields or toggle `verified` status.
 - `DELETE /api/coupons/{coupon_id}`: remove a saved coupon rule.
 - `GET /api/products/{id}/dossier` / `POST /api/products/{id}/dossier/rebuild`: technical summary from PDFs and reviews.
 - `GET /api/products/{id}/ask?q=...`: FTS5 search with optional grounded synthesis.
@@ -131,7 +135,7 @@ An assistant-agnostic REST skill lives at [`integrations/zeroclaw-skill/price_ar
 
 ## Optional Browser Extension (One-Click Quick Add)
 
-For sites that show a manual verification page in headless browsers, a minimal Manifest V3 popup lives at [`integrations/chrome-extension/`](integrations/chrome-extension/):
+For sites that show a manual verification page in headless browsers, a minimal Manifest V3 popup (with bundled PNG toolbar icons at `icons/icon{16,48,128}.png`) lives at [`integrations/chrome-extension/`](integrations/chrome-extension/):
 
 - **Chrome / Chromium:** open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `integrations/chrome-extension/`.
 - **Firefox desktop:** temporarily replace `manifest.json` with `manifest.firefox.json` (which adds `browser_specific_settings.gecko`), open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and select `manifest.json`.

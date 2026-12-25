@@ -10,7 +10,7 @@ from sqlmodel import Session
 from config import Settings
 from engine.currency import CurrencyService
 from models import ZERO, Offer, StoreKnowledge, utcnow
-from discovery.global_finder import is_non_product_url
+from discovery.global_finder import is_excluded_host, is_non_product_url
 from scrapers.anti_ban import BLOCKED_RESOURCE_TYPES, AntiBanRateLimiter, extract_domain, validate_remote_url
 from scrapers.fallback_llm import LLMClient, TokenBudgetExceededError, clean_html_for_llm
 from scrapers.store_templates import (
@@ -19,9 +19,11 @@ from scrapers.store_templates import (
     apply_localization_and_taxes,
     detect_currency,
     detect_store_hints,
+    detect_variant_mismatch,
     dismiss_cookie_banners,
     extract_json_ld_offer,
     extract_meta_or_dom_offer,
+    extract_promo_hints,
     parse_price_decimal,
 )
 
@@ -57,7 +59,10 @@ def _build_raw_from_llm(data: dict[str, Any], url: str, domain: str, fallback_cu
     if unit_price is None or unit_price <= ZERO:
         return None
     currency = detect_currency(data.get("currency"), domain, fallback_currency)
-    shipping = parse_price_decimal(data.get("shipping_cost")) or ZERO
+    raw_shipping = data.get("shipping_cost")
+    parsed_shipping = parse_price_decimal(raw_shipping) if raw_shipping is not None else None
+    shipping = parsed_shipping if parsed_shipping is not None else ZERO
+    shipping_known = parsed_shipping is not None
     threshold = parse_price_decimal(data.get("free_shipping_threshold"))
     orig_price = parse_price_decimal(data.get("original_price"))
     raw_methods = data.get("payment_methods") or []
@@ -77,6 +82,7 @@ def _build_raw_from_llm(data: dict[str, Any], url: str, domain: str, fallback_cu
         original_price=orig_price,
         currency=currency,
         shipping_cost=shipping,
+        shipping_known=shipping_known,
         free_shipping_threshold=threshold,
         in_stock=True if data.get("in_stock") is None else bool(data.get("in_stock")),
         on_sale=bool(data.get("on_sale")) if data.get("on_sale") is not None else (orig_price is not None and orig_price > unit_price),
@@ -86,7 +92,7 @@ def _build_raw_from_llm(data: dict[str, Any], url: str, domain: str, fallback_cu
         delivery_days=delivery_days,
         payment_methods=methods,
         extraction_method="llm_fallback",
-        store_notes=str(data.get("store_notes") or "")[:500],
+        store_notes="",
     )
 
 
@@ -190,7 +196,8 @@ class OfferScraper:
                 raw.free_shipping_threshold = hints["free_shipping_threshold"]
             if raw.vat_included is None:
                 raw.vat_included = hints["vat_included"]
-            raw.store_notes = hints["notes"]
+            note_parts = [p for p in (raw.store_notes, hints["notes"]) if p]
+            raw.store_notes = "; ".join(dict.fromkeys(note_parts))
             return raw
 
         raw = extract_meta_or_dom_offer(html, url, domain, target_currency)
@@ -198,7 +205,7 @@ class OfferScraper:
             return raw
 
         if self.llm_client.enabled:
-            if is_non_product_url(url) or _is_bot_wall_html(html):
+            if is_non_product_url(url) or is_excluded_host(domain) or _is_bot_wall_html(html):
                 logger.info("Skipping LLM HTML fallback for non-product or bot-wall page: %s", url)
                 return None
             try:
@@ -210,7 +217,17 @@ class OfferScraper:
                     postal_code=postal_code,
                     country_code=country_code,
                 )
-                return _build_raw_from_llm(data, url, domain, target_currency)
+                llm_raw = _build_raw_from_llm(data, url, domain, target_currency)
+                if llm_raw is not None:
+                    # Only attach promo codes verbatim from raw merchant HTML, never from LLM output.
+                    llm_raw.promo_hints = extract_promo_hints(html, domain)
+                    hints = detect_store_hints(html, domain)
+                    llm_raw.store_notes = hints["notes"]
+                    if llm_raw.vat_included is None:
+                        llm_raw.vat_included = hints["vat_included"]
+                    if llm_raw.free_shipping_threshold is None:
+                        llm_raw.free_shipping_threshold = hints["free_shipping_threshold"]
+                return llm_raw
             except TokenBudgetExceededError:
                 logger.warning("Skipping LLM fallback for %s due to daily token budget", url)
             except Exception as exc:
@@ -227,6 +244,7 @@ class OfferScraper:
         country_code: str,
         target_currency: str,
         html_override: str | None = None,
+        product_name: str = "",
     ) -> Offer:
         domain = extract_domain(offer.url)
         store_rule = session.get(StoreKnowledge, domain)
@@ -287,9 +305,13 @@ class OfferScraper:
             offer.converted_unit_price = localized["converted_unit_price"]
             offer.shipping_cost = localized["shipping_cost"]
             offer.converted_shipping_cost = localized["converted_shipping_cost"]
+            offer.shipping_known = raw.shipping_known
             offer.free_shipping_threshold = raw.free_shipping_threshold
             offer.estimated_vat = localized["estimated_vat"]
             offer.estimated_duty = localized["estimated_duty"]
+            offer.gtin = raw.gtin
+            offer.promo_hints = raw.promo_hints
+            offer.variant_flag = detect_variant_mismatch(product_name, offer.title, offer.url)
             offer.ships_from_country = localized["origin_country"]
             offer.courier = raw.courier or (store_rule.default_courier if store_rule else offer.courier)
             offer.delivery_days = raw.delivery_days if raw.delivery_days is not None else offer.delivery_days
@@ -318,6 +340,8 @@ class OfferScraper:
             return offer
 
     def _merge_store_knowledge(self, session: Session, domain: str, raw: RawOfferData) -> None:
+        if is_excluded_host(domain):
+            return
         rule = session.get(StoreKnowledge, domain)
         if rule is None:
             rule = StoreKnowledge(domain=domain)
@@ -326,8 +350,15 @@ class OfferScraper:
             rule.payment_methods = merged
         if raw.vat_included is not None and not rule.notes:
             rule.vat_included = raw.vat_included
-        if raw.store_notes and raw.store_notes not in rule.notes:
-            rule.notes = (f"{rule.notes}; {raw.store_notes}".strip("; "))[:2000]
+        # Persist only deterministic store-level policy hints, never product-specific notes.
+        safe_notes = [
+            part.strip()
+            for part in raw.store_notes.split(";")
+            if part.strip().startswith(("free shipping detected at ", "prices may exclude VAT"))
+        ]
+        for note in safe_notes:
+            if note not in rule.notes:
+                rule.notes = (f"{rule.notes}; {note}".strip("; "))[:2000]
         rule.updated_at = utcnow()
         session.add(rule)
         session.commit()

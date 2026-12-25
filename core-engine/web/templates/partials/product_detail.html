@@ -3,9 +3,20 @@
   <div class="flex items-start justify-between gap-4">
     <div>
       <h2 class="text-lg font-semibold text-slate-100 tracking-tight">{{ product.name }}</h2>
-      <p class="text-xs font-mono text-slate-400 mt-0.5">
-        Target qty {{ product.target_qty }} &middot; {{ optimization.currency }}
-        {% if product.identifier %} &middot; {{ product.identifier }}{% endif %}
+      <p class="text-xs font-mono text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span>Target qty {{ product.target_qty }} &middot; {{ optimization.currency }}</span>
+        {% if product.identifier %}<span>&middot; {{ product.identifier }}</span>{% endif %}
+        {% if product.original_query and product.original_query != product.name %}
+        <span class="text-slate-500">&middot; searched: "{{ product.original_query }}"</span>
+        {% endif %}
+        <button
+          type="button"
+          onclick="normalizeProduct({{ product.id }})"
+          class="text-[10px] px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 hover:border-emerald-400/50 text-slate-400 hover:text-emerald-300 transition"
+          title="Normalize canonical name and GTIN from matched retail listings"
+        >
+          Normalize
+        </button>
       </p>
     </div>
     <button
@@ -183,6 +194,9 @@
               {% if c.applied_coupons %}
               <div class="text-[10px] text-emerald-400/80 mt-0.5">{{ c.applied_coupons | join(', ') }}</div>
               {% endif %}
+              {% if 'price_outlier_check_variant' in c.notes %}
+              <span class="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-700/60 text-amber-300 text-[10px]">Check variant</span>
+              {% endif %}
             </td>
             <td class="py-2.5 px-3 text-slate-400">{{ c.ships_from_country or '-' }}</td>
             <td class="py-2.5 px-3">
@@ -191,7 +205,13 @@
               <span class="text-slate-500 block text-[10px]">{{ c.raw_unit_price }} {{ c.raw_currency }}</span>
               {% endif %}
             </td>
-            <td class="py-2.5 px-3">{{ c.shipping_cost }}</td>
+            <td class="py-2.5 px-3">
+              {% if c.shipping_known %}
+              {{ c.shipping_cost }}
+              {% else %}
+              <span class="text-amber-300/90" title="Shipping not stated by store; verify at checkout">TBD</span>
+              {% endif %}
+            </td>
             <td class="py-2.5 px-3">{{ c.estimated_vat }} / {{ c.estimated_duty }}</td>
             <td class="py-2.5 px-3 text-emerald-300">-{{ c.discount_total }}</td>
             <td class="py-2.5 px-3 text-right font-bold text-emerald-400">{{ c.total_cost }}</td>
@@ -276,6 +296,14 @@
           </span>
           <button
             type="button"
+            onclick="toggleCouponVerified({{ product.id }}, {{ cp.id }}, {{ 'false' if cp.verified else 'true' }})"
+            class="px-1.5 py-0.5 rounded text-[10px] border transition {% if cp.verified %}bg-emerald-400/15 border-emerald-400/40 text-emerald-300{% else %}bg-amber-950/60 border-amber-700/60 text-amber-300{% endif %}"
+            title="Toggle verified status"
+          >
+            {{ 'Verified' if cp.verified else 'Unverified' }}
+          </button>
+          <button
+            type="button"
             onclick="deleteCoupon({{ product.id }}, {{ cp.id }})"
             class="text-slate-500 hover:text-rose-400 transition"
             title="Remove coupon"
@@ -286,7 +314,34 @@
         {% endfor %}
       </div>
       {% endif %}
-      <form onsubmit="return addCoupon(event, {{ product.id }})" class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+      {% if promo_hints %}
+      <div class="pt-2 border-t border-slate-800/80 space-y-1.5">
+        <div class="text-[10px] font-mono uppercase tracking-wider text-amber-300/90">
+          Found on store pages (unverified, not auto-applied)
+        </div>
+        <div class="space-y-1.5">
+          {% for h in promo_hints %}
+          <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 border border-slate-800 rounded-lg px-3 py-1.5 text-[11px] font-mono">
+            <div class="min-w-0 flex-1">
+              <span class="text-amber-300 font-semibold">{{ h.code }}</span>
+              <span class="text-slate-400 ml-1.5">{{ h.domain }}</span>
+              {% if h.context %}<span class="text-slate-500 block truncate">{{ h.context }}</span>{% endif %}
+            </div>
+            <button
+              type="button"
+              onclick="prefillPromoHint({{ product.id }}, {{ h.domain | tojson }}, {{ h.code | tojson }})"
+              class="shrink-0 px-2 py-1 rounded bg-slate-800 hover:bg-emerald-400/20 border border-slate-700 hover:border-emerald-400/40 text-slate-200 hover:text-emerald-300 text-[10px] transition"
+            >
+              Verify &amp; Apply
+            </button>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+      {% endif %}
+      <form id="coupon-form-{{ product.id }}" onsubmit="return addCoupon(event, {{ product.id }})" class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+        <input type="hidden" name="verified" value="false">
+        <input type="hidden" name="source" value="manual">
         <input
           name="domain"
           type="text"
@@ -605,6 +660,7 @@
           url,
           unit_price: priceRaw,
           shipping_cost: shipRaw || '0.00',
+          shipping_known: shipRaw !== '',
           currency,
         });
       } else {
@@ -632,6 +688,45 @@
     }
   }
 
+  async function normalizeProduct(id) {
+    try {
+      const res = await postJson(`/api/products/${id}/normalize`, {});
+      htmx.ajax('GET', `/partials/products/${id}/detail`, { target: '#detail-panel', swap: 'innerHTML' });
+      htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
+      showToast(`Normalized: ${res.name}`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  function prefillPromoHint(productId, domain, code) {
+    const f = document.getElementById(`coupon-form-${productId}`);
+    if (!f) return;
+    f.domain.value = domain;
+    f.code.value = code;
+    f.verified.value = 'true';
+    f.source.value = 'store_page_verified';
+    f.discount_value.focus();
+    f.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    showToast(`Enter the verified discount value for ${code} and click Add Coupon.`);
+  }
+
+  async function toggleCouponVerified(productId, couponId, nextState) {
+    try {
+      const resp = await fetch(`/api/coupons/${couponId}`, {
+        method: 'PATCH',
+        headers: authHeaders(true),
+        body: JSON.stringify({ verified: nextState }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      htmx.ajax('GET', `/partials/products/${productId}/detail?tab=offers`, { target: '#detail-panel', swap: 'innerHTML' });
+      showToast(nextState ? 'Coupon marked verified.' : 'Coupon marked unverified.');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
   async function addCoupon(e, id) {
     e.preventDefault();
     const f = e.target;
@@ -643,10 +738,14 @@
       discount_value: f.discount_value.value || '0',
       currency: {{ optimization.currency | tojson }},
       stackable: f.stackable.checked,
+      verified: f.verified ? f.verified.value === 'true' : false,
+      source: f.source ? f.source.value : 'manual',
     };
     try {
       await postJson(`/api/products/${id}/coupons`, payload);
       f.reset();
+      if (f.verified) f.verified.value = 'false';
+      if (f.source) f.source.value = 'manual';
       htmx.ajax('GET', `/partials/products/${id}/detail?tab=offers`, { target: '#detail-panel', swap: 'innerHTML' });
       htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
       showToast('Coupon added.');

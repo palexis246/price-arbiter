@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,17 @@ from sqlalchemy.types import String, TypeDecorator
 from sqlmodel import Session, SQLModel, create_engine
 
 from decimal import Decimal, InvalidOperation
+
+logger = logging.getLogger(__name__)
+
+# Idempotent additive schema migrations for existing SQLite databases.
+SQLITE_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
+    ("products", "original_query", "VARCHAR(300)"),
+    ("offers", "shipping_known", "BOOLEAN NOT NULL DEFAULT 0"),
+    ("offers", "gtin", "VARCHAR(64)"),
+    ("offers", "promo_hints", "TEXT NOT NULL DEFAULT '[]'"),
+    ("offers", "variant_flag", "VARCHAR(64)"),
+)
 
 
 class DecimalString(TypeDecorator):
@@ -87,10 +99,31 @@ def create_sqlite_engine(database_path: str | Path) -> Engine:
     return engine
 
 
+def ensure_schema_migrations(engine: Engine) -> list[str]:
+    """Apply additive column migrations safely on existing SQLite files."""
+    added: list[str] = []
+    with engine.begin() as conn:
+        table_columns: dict[str, set[str]] = {}
+        for table_name, col_name, col_def in SQLITE_MIGRATIONS:
+            if table_name not in table_columns:
+                rows = conn.execute(text(f"PRAGMA table_info({table_name})")).all()
+                table_columns[table_name] = {str(r[1]) for r in rows}
+            if not table_columns[table_name]:
+                continue
+            if col_name not in table_columns[table_name]:
+                conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}"))
+                table_columns[table_name].add(col_name)
+                added.append(f"{table_name}.{col_name}")
+    if added:
+        logger.info("Applied SQLite schema migrations: %s", ", ".join(added))
+    return added
+
+
 def init_db(engine: Engine) -> None:
     import models  # noqa: F401  -- ensures SQLModel metadata is registered
 
     SQLModel.metadata.create_all(engine)
+    ensure_schema_migrations(engine)
     with engine.begin() as conn:
         conn.execute(text(FTS_TABLE_SQL))
 

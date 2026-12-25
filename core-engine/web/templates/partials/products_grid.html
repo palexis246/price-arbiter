@@ -18,7 +18,7 @@
     <!-- Top row: title + price hero -->
     <div class="flex items-start justify-between gap-3">
       <div class="min-w-0">
-        <h3 class="text-base font-semibold text-slate-100 leading-snug truncate" title="{{ p.name }}">{{ p.name }}</h3>
+        <h3 class="text-base font-semibold text-slate-100 leading-snug truncate" title="{% if p.original_query and p.original_query != p.name %}{{ p.name }} (searched: {{ p.original_query }}){% else %}{{ p.name }}{% endif %}">{{ p.name }}</h3>
         <div class="flex flex-wrap items-center gap-1.5 mt-1.5 text-[11px] font-mono text-slate-400">
           <span class="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800/80">{{ p.postal_code }}/{{ p.country_code }}</span>
           <span class="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800/80">qty {{ p.target_qty }}</span>
@@ -76,10 +76,17 @@
         </div>
         <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono text-slate-400">
           <span>Items {{ p.best_offer.goods_subtotal }}</span>
+          {% if p.best_offer.shipping_known %}
           <span>Ship {{ p.best_offer.shipping_cost }}</span>
+          {% else %}
+          <span class="text-amber-300/90" title="Shipping not stated on store page">Ship TBD</span>
+          {% endif %}
           <span>Tax {{ p.best_offer.estimated_vat }}/{{ p.best_offer.estimated_duty }}</span>
           {% if (p.best_offer.discount_total | float) > 0 %}
           <span class="text-emerald-300">-{{ p.best_offer.discount_total }}</span>
+          {% endif %}
+          {% if 'price_outlier_check_variant' in p.best_offer.notes %}
+          <span class="px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-700/60 text-amber-300 text-[10px]">Check variant</span>
           {% endif %}
         </div>
       </div>

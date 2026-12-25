@@ -115,6 +115,7 @@ class Product(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     name: str = Field(max_length=300, index=True)
+    original_query: str | None = Field(default=None, max_length=300)
     identifier: str | None = Field(default=None, max_length=64, index=True)
     category: str | None = Field(default=None, max_length=120)
     target_qty: int = Field(default=1, ge=1)
@@ -146,9 +147,13 @@ class Offer(SQLModel, table=True):
     converted_unit_price: Decimal = _money_field(ZERO)
     shipping_cost: Decimal = _money_field(ZERO)
     converted_shipping_cost: Decimal = _money_field(ZERO)
+    shipping_known: bool = Field(default=False)
     free_shipping_threshold: Decimal | None = _opt_money_field()
     estimated_vat: Decimal = _money_field(ZERO)
     estimated_duty: Decimal = _money_field(ZERO)
+    gtin: str | None = Field(default=None, max_length=64)
+    promo_hints: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    variant_flag: str | None = Field(default=None, max_length=64)
 
     ships_from_country: str | None = Field(default=None, max_length=8)
     courier: str | None = Field(default=None, max_length=120)
@@ -359,6 +364,20 @@ class CouponCreateRequest(BaseModel):
         return value.strip().upper()
 
 
+class CouponUpdateRequest(BaseModel):
+    verified: bool | None = None
+    discount_type: Literal["fixed", "percent", "free_shipping"] | None = None
+    discount_value: Decimal | None = None
+    stackable: bool | None = None
+
+    @field_validator("discount_value", mode="before")
+    @classmethod
+    def _dec_opt(cls, value: Any) -> Decimal | None:
+        if value is None:
+            return None
+        return to_decimal(value)
+
+
 class ManualOfferRequest(BaseModel):
     url: str = PydanticField(min_length=8, max_length=1000)
 
@@ -367,6 +386,7 @@ class ManualOfferPriceRequest(BaseModel):
     url: str = PydanticField(min_length=8, max_length=1000)
     unit_price: Decimal
     shipping_cost: Decimal = Decimal("0.00")
+    shipping_known: bool = True
     currency: str = "EUR"
     in_stock: bool = True
     on_sale: bool = False
@@ -427,6 +447,7 @@ class OptimizationCandidate(BaseModel):
     goods_subtotal: MoneyDecimal
     discount_total: MoneyDecimal
     shipping_cost: MoneyDecimal
+    shipping_known: bool = False
     estimated_vat: MoneyDecimal
     estimated_duty: MoneyDecimal
     total_cost: MoneyDecimal
@@ -439,6 +460,7 @@ class OptimizationCandidate(BaseModel):
     delivery_days: int | None = None
     payment_methods: list[str] = PydanticField(default_factory=list)
     condition: str = "new"
+    variant_flag: str | None = None
     notes: list[str] = PydanticField(default_factory=list)
 
 

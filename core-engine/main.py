@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import logging
+from collections import Counter
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -21,6 +22,7 @@ from config import Settings, get_settings
 from database import create_sqlite_engine, init_db
 from discovery.dossier_builder import DossierBuilder
 from discovery.global_finder import GlobalFinder
+from discovery.normalizer import deterministic_normalize_name, normalize_product_name, validate_gtin
 from engine.alert_rules import compute_price_stats, evaluate_alert, send_telegram_alert
 from engine.currency import CurrencyService
 from engine.optimizer import optimize_offers
@@ -30,6 +32,7 @@ from models import (
     AskResponse,
     Coupon,
     CouponCreateRequest,
+    CouponUpdateRequest,
     ManualOfferPriceRequest,
     ManualOfferRequest,
     Offer,
@@ -232,6 +235,7 @@ def _product_summary_item(
     return {
         "id": product.id,
         "name": product.name,
+        "original_query": product.original_query,
         "identifier": product.identifier,
         "category": product.category,
         "target_qty": product.target_qty,
@@ -325,6 +329,7 @@ async def refresh_product_pipeline(
                 if run_discovery:
                     await services.finder.discover_offers(session, product, prefs)
 
+                product_name = product.name
                 offers = session.exec(select(Offer).where(Offer.product_id == product_id)).all()
                 offer_ids = [
                     o.id for o in offers if o.id is not None and o.extraction_method != "manual_entry"
@@ -345,6 +350,7 @@ async def refresh_product_pipeline(
                                 postal_code=postal_code,
                                 country_code=country_code,
                                 target_currency=target_currency,
+                                product_name=product_name,
                             )
 
             if offer_ids:
@@ -355,6 +361,48 @@ async def refresh_product_pipeline(
                 if product is None or not product.active:
                     return {"status": "missing", "product_id": product_id}
                 prefs = get_or_create_preferences(session, services.settings)
+
+                # Enrich GTIN and canonical product name from verified matched offers.
+                refreshed_offers = session.exec(select(Offer).where(Offer.product_id == product_id)).all()
+                valid_offers = [
+                    o
+                    for o in refreshed_offers
+                    if not o.variant_flag
+                    and (o.condition or "new").lower() != "deposit"
+                    and (o.converted_unit_price > ZERO or o.unit_price > ZERO)
+                ]
+                if not product.identifier:
+                    gtin_counts = Counter(
+                        g for o in valid_offers if (g := validate_gtin(o.gtin)) is not None
+                    )
+                    if gtin_counts:
+                        product.identifier = gtin_counts.most_common(1)[0][0]
+
+                base_query = product.original_query or product.name
+                if not product.original_query:
+                    product.original_query = product.name
+                should_refine = (
+                    run_discovery
+                    or product.name == base_query
+                    or product.name == deterministic_normalize_name(base_query)
+                )
+                sample_titles = list(
+                    dict.fromkeys(o.title.strip() for o in valid_offers if o.title and o.title.strip())
+                )[:8]
+                if should_refine and sample_titles:
+                    norm_name, norm_id, norm_cat = await normalize_product_name(
+                        session,
+                        services.llm_client,
+                        base_query,
+                        identifier=product.identifier,
+                        sample_titles=sample_titles,
+                    )
+                    product.name = norm_name
+                    if not product.identifier and norm_id:
+                        product.identifier = norm_id
+                    if not product.category and norm_cat:
+                        product.category = norm_cat
+
                 product.last_scraped_at = utcnow()
                 product.updated_at = utcnow()
                 session.add(product)
@@ -586,6 +634,28 @@ def create_app(
             1 for o in product_offers if (o.converted_unit_price > ZERO or o.unit_price > ZERO)
         )
         blocked_count = sum(1 for o in product_offers if o.last_error == "bot_challenge_blocked")
+        existing_coupon_keys = {(extract_domain(c.domain), c.code.strip().upper()) for c in coupons}
+        seen_hint_keys: set[tuple[str, str]] = set()
+        promo_hints: list[dict[str, Any]] = []
+        for o in product_offers:
+            if o.variant_flag or (o.converted_unit_price <= ZERO and o.unit_price <= ZERO):
+                continue
+            for hint in o.promo_hints or []:
+                code = str(hint.get("code") or "").strip().upper()
+                dom = extract_domain(str(hint.get("domain") or o.domain))
+                key = (dom, code)
+                if not code or not dom or key in existing_coupon_keys or key in seen_hint_keys:
+                    continue
+                seen_hint_keys.add(key)
+                promo_hints.append(
+                    {
+                        "code": code,
+                        "domain": dom,
+                        "context": str(hint.get("context") or "")[:120],
+                        "source": str(hint.get("source") or "store_page"),
+                        "verified": False,
+                    }
+                )
 
         opt_dict = opt.model_dump(mode="json")
         target_candidates = [c for c in opt_dict["candidates"] if c["quantity"] == product.target_qty]
@@ -620,6 +690,7 @@ def create_app(
                 "target_candidates": target_candidates,
                 "multi_unit_tip": multi_unit_tip,
                 "coupons": coupons,
+                "promo_hints": promo_hints,
                 "history_labels": history_labels,
                 "history_values": history_values,
                 "history_domains": history_domains,
@@ -666,10 +737,18 @@ def create_app(
         svc: AppServices = Depends(get_services),
     ) -> dict[str, Any]:
         prefs = get_or_create_preferences(session, svc.settings)
-        product = Product(
-            name=payload.name.strip(),
+        raw_name = payload.name.strip()
+        norm_name, norm_id, norm_cat = await normalize_product_name(
+            session,
+            svc.llm_client,
+            raw_name,
             identifier=payload.identifier.strip() if payload.identifier else None,
-            category=payload.category.strip() if payload.category else None,
+        )
+        product = Product(
+            name=norm_name,
+            original_query=raw_name,
+            identifier=norm_id,
+            category=payload.category.strip() if payload.category else norm_cat,
             target_qty=payload.target_qty,
             postal_code_override=payload.postal_code_override,
             country_code_override=payload.country_code_override,
@@ -686,11 +765,68 @@ def create_app(
         return {
             "id": product.id,
             "name": product.name,
+            "original_query": product.original_query,
             "identifier": product.identifier,
             "target_qty": product.target_qty,
             "postal_code": product.postal_code_override or prefs.postal_code,
             "country_code": product.country_code_override or prefs.country_code,
             "discovery_queued": payload.auto_discover,
+        }
+
+    @app.post("/api/products/{product_id}/normalize", dependencies=[Depends(verify_api_key)])
+    async def api_normalize_product(
+        product_id: int,
+        session: Session = Depends(get_session),
+        svc: AppServices = Depends(get_services),
+    ) -> dict[str, Any]:
+        product = session.get(Product, product_id)
+        if product is None or not product.active:
+            raise HTTPException(status_code=404, detail="Product not found")
+
+        base_query = (product.original_query or product.name).strip()
+        if not product.original_query:
+            product.original_query = product.name
+
+        product_offers = session.exec(select(Offer).where(Offer.product_id == product_id)).all()
+        valid_offers = [
+            o
+            for o in product_offers
+            if not o.variant_flag
+            and (o.condition or "new").lower() != "deposit"
+            and (o.converted_unit_price > ZERO or o.unit_price > ZERO)
+        ]
+        sample_titles = list(
+            dict.fromkeys(o.title.strip() for o in valid_offers if o.title and o.title.strip())
+        )[:8]
+        if not product.identifier:
+            gtin_counts = Counter(
+                g for o in valid_offers if (g := validate_gtin(o.gtin)) is not None
+            )
+            if gtin_counts:
+                product.identifier = gtin_counts.most_common(1)[0][0]
+
+        norm_name, norm_id, norm_cat = await normalize_product_name(
+            session,
+            svc.llm_client,
+            base_query,
+            identifier=product.identifier,
+            sample_titles=sample_titles,
+        )
+        product.name = norm_name
+        if not product.identifier and norm_id:
+            product.identifier = norm_id
+        if not product.category and norm_cat:
+            product.category = norm_cat
+        product.updated_at = utcnow()
+        session.add(product)
+        session.commit()
+        session.refresh(product)
+        return {
+            "id": product.id,
+            "name": product.name,
+            "original_query": product.original_query,
+            "identifier": product.identifier,
+            "category": product.category,
         }
 
     @app.delete("/api/products/{product_id}", dependencies=[Depends(verify_api_key)])
@@ -779,6 +915,7 @@ def create_app(
             postal_code=product.postal_code_override or prefs.postal_code,
             country_code=product.country_code_override or prefs.country_code,
             target_currency=(product.currency or prefs.target_currency or svc.settings.default_currency).upper(),
+            product_name=product.name,
         )
         return {
             "id": existing.id,
@@ -786,8 +923,13 @@ def create_app(
             "url": existing.url,
             "unit_price": format(existing.unit_price, "f"),
             "converted_unit_price": format(existing.converted_unit_price, "f"),
+            "shipping_cost": format(existing.shipping_cost, "f"),
+            "shipping_known": existing.shipping_known,
             "currency": existing.currency,
             "estimated_vat": format(existing.estimated_vat, "f"),
+            "gtin": existing.gtin,
+            "variant_flag": existing.variant_flag,
+            "promo_hints": existing.promo_hints,
             "last_error": existing.last_error,
         }
 
@@ -823,6 +965,7 @@ def create_app(
             unit_price=quantize_money(payload.unit_price),
             currency=payload.currency,
             shipping_cost=quantize_money(payload.shipping_cost),
+            shipping_known=payload.shipping_known,
             in_stock=payload.in_stock,
             on_sale=payload.on_sale,
             condition=payload.condition.strip().lower() or "new",
@@ -856,6 +999,8 @@ def create_app(
         offer.converted_unit_price = localized["converted_unit_price"]
         offer.shipping_cost = localized["shipping_cost"]
         offer.converted_shipping_cost = localized["converted_shipping_cost"]
+        offer.shipping_known = raw.shipping_known
+        offer.variant_flag = None
         offer.estimated_vat = localized["estimated_vat"]
         offer.estimated_duty = localized["estimated_duty"]
         offer.ships_from_country = localized["origin_country"]
@@ -882,6 +1027,7 @@ def create_app(
             "currency": offer.currency,
             "converted_unit_price": format(offer.converted_unit_price, "f"),
             "converted_shipping_cost": format(offer.converted_shipping_cost, "f"),
+            "shipping_known": offer.shipping_known,
             "estimated_vat": format(offer.estimated_vat, "f"),
             "estimated_duty": format(offer.estimated_duty, "f"),
             "ships_from_country": offer.ships_from_country,
@@ -1000,10 +1146,38 @@ def create_app(
                 "min_order_amount": format(c.min_order_amount, "f"),
                 "stackable": c.stackable,
                 "min_qty": c.min_qty,
+                "verified": c.verified,
+                "source": c.source,
                 "expires_at": c.expires_at.isoformat() if c.expires_at else None,
             }
             for c in rows
         ]
+
+    @app.patch("/api/coupons/{coupon_id}", dependencies=[Depends(verify_api_key)])
+    async def api_update_coupon(
+        coupon_id: int,
+        payload: CouponUpdateRequest,
+        session: Session = Depends(get_session),
+    ) -> dict[str, Any]:
+        coupon = session.get(Coupon, coupon_id)
+        if coupon is None:
+            raise HTTPException(status_code=404, detail="Coupon not found")
+        updates = payload.model_dump(exclude_unset=True)
+        for key, value in updates.items():
+            setattr(coupon, key, value)
+        session.add(coupon)
+        session.commit()
+        session.refresh(coupon)
+        return {
+            "id": coupon.id,
+            "domain": coupon.domain,
+            "code": coupon.code,
+            "discount_type": coupon.discount_type,
+            "discount_value": format(coupon.discount_value, "f"),
+            "stackable": coupon.stackable,
+            "verified": coupon.verified,
+            "source": coupon.source,
+        }
 
     @app.post("/api/products/{product_id}/coupons", status_code=status.HTTP_201_CREATED, dependencies=[Depends(verify_api_key)])
     async def api_create_coupon(
@@ -1034,7 +1208,13 @@ def create_app(
         session.add(coupon)
         session.commit()
         session.refresh(coupon)
-        return {"id": coupon.id, "domain": coupon.domain, "code": coupon.code}
+        return {
+            "id": coupon.id,
+            "domain": coupon.domain,
+            "code": coupon.code,
+            "verified": coupon.verified,
+            "source": coupon.source,
+        }
 
     @app.delete("/api/products/{product_id}/offers/{offer_id}", dependencies=[Depends(verify_api_key)])
     async def api_delete_offer(

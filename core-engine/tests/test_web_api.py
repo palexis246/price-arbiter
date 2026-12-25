@@ -306,7 +306,7 @@ async def test_refresh_lock_and_concurrent_scraping(app_instance, db_engine):
         assert locked_res["status"] == "already_running"
 
     # Verify concurrent scrape uses isolated sessions and updates all offers
-    async def _fake_scrape(offer, *, session, postal_code, country_code, target_currency, html_override=None):
+    async def _fake_scrape(offer, *, session, postal_code, country_code, target_currency, html_override=None, product_name=""):
         await asyncio.sleep(0.02)
         offer.unit_price = Decimal("25.00") if offer.domain == "a.example" else Decimal("19.50")
         offer.converted_unit_price = offer.unit_price
@@ -389,7 +389,7 @@ async def test_store_rule_delete_background_refresh_and_decimal_multi_unit_tip(a
         assert f'id="tab-offers-{pid}" class="tab-pane active' in detail.text
 
         # Background refresh queues cleanly and returns immediately
-        async def _noop_scrape(offer, *, session, postal_code, country_code, target_currency, html_override=None):
+        async def _noop_scrape(offer, *, session, postal_code, country_code, target_currency, html_override=None, product_name=""):
             offer.last_checked_at = offer.updated_at
             session.add(offer)
             session.commit()
@@ -417,7 +417,7 @@ async def test_store_rule_delete_background_refresh_and_decimal_multi_unit_tip(a
             )
         sess.commit()
 
-    async def _fast_scrape(offer, *, session, postal_code, country_code, target_currency, html_override=None):
+    async def _fast_scrape(offer, *, session, postal_code, country_code, target_currency, html_override=None, product_name=""):
         await asyncio.sleep(0.01)
         offer.unit_price = Decimal("15.00")
         offer.converted_unit_price = Decimal("15.00")

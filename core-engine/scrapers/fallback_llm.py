@@ -15,6 +15,18 @@ from models import DailyTokenUsage, DossierSchema, StoreKnowledge, utcnow
 logger = logging.getLogger(__name__)
 
 # Static system prompts kept identical across calls to maximize provider prompt caching.
+NORMALIZE_PRODUCT_SYSTEM_PROMPT = (
+    "You normalize noisy product search queries into clean canonical retail product names. "
+    "Given raw_name, optional identifier, and optional sample_titles from verified retail pages, "
+    "return ONLY a JSON object with keys: "
+    "canonical_name (string, clean capitalization and exact product/edition name without store names, "
+    "prices, 'buy', 'pre-order', or regional promo labels), "
+    "identifier (string|null, only if an exact EAN/UPC/GTIN/MPN is present in the input or consistent "
+    "across sample_titles; never invent one), "
+    "category (string|null, concise 1-3 word category). "
+    "Never change the product edition or invent features that are not in the input."
+)
+
 ENTITY_MATCH_SYSTEM_PROMPT = (
     "You are a strict product entity-matching filter. "
     "Given a target product (name and optional EAN/UPC/MPN) and a JSON list of search results, "
@@ -226,6 +238,29 @@ class LLMClient:
         )
         content = response.choices[0].message.content or ""
         return content, total_t
+
+    async def normalize_product(
+        self,
+        session: Session,
+        *,
+        raw_name: str,
+        identifier: str | None = None,
+        sample_titles: list[str] | None = None,
+    ) -> dict[str, Any]:
+        payload = {
+            "raw_name": raw_name,
+            "identifier": identifier or "",
+            "sample_titles": (sample_titles or [])[:8],
+        }
+        raw, _ = await self._chat(
+            session,
+            system_prompt=NORMALIZE_PRODUCT_SYSTEM_PROMPT,
+            user_content=json.dumps(payload, ensure_ascii=False),
+            json_mode=True,
+            fast_mode=True,
+            max_tokens=300,
+        )
+        return _parse_json_object(raw)
 
     async def match_product_entities(
         self,

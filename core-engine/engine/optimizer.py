@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 from itertools import permutations
+from statistics import median
 from typing import Iterable
 
 from models import (
@@ -49,6 +50,9 @@ def _check_preferences(
     effective_unit = offer.converted_unit_price if offer.converted_unit_price > ZERO else offer.unit_price
     if effective_unit <= ZERO:
         reasons.append(offer.last_error or "price_unavailable")
+
+    if offer.variant_flag:
+        reasons.append(offer.variant_flag)
 
     for blocked in prefs.blocked_domains or []:
         if _domain_matches(offer.domain, blocked):
@@ -328,6 +332,8 @@ def evaluate_offer_best_combo(
             notes.append("includes_estimated_import_taxes")
         if offer.on_sale and not store_rule.coupons_stackable_with_sales:
             notes.append("coupons_blocked_on_sale_items")
+        if not offer.shipping_known:
+            notes.append("shipping_unknown")
 
         payment_methods = sorted(
             {m.strip() for m in (offer.payment_methods or [])} | {m.strip() for m in (store_rule.payment_methods or [])}
@@ -346,6 +352,7 @@ def evaluate_offer_best_combo(
             goods_subtotal=goods_subtotal,
             discount_total=discount_total,
             shipping_cost=ship_after,
+            shipping_known=offer.shipping_known,
             estimated_vat=est_vat,
             estimated_duty=est_duty,
             total_cost=total_cost,
@@ -358,6 +365,7 @@ def evaluate_offer_best_combo(
             delivery_days=offer.delivery_days if offer.delivery_days is not None else store_rule.typical_delivery_days,
             payment_methods=payment_methods,
             condition=offer.condition,
+            variant_flag=offer.variant_flag,
             notes=notes,
         )
 
@@ -420,6 +428,15 @@ def optimize_offers(
 
     target_candidates = [c for c in candidates if c.quantity == qty_base]
     target_candidates.sort(key=lambda c: (c.total_cost, c.delivery_days or 999, c.domain))
+    if len(target_candidates) >= 3:
+        med = median(c.total_cost for c in target_candidates)
+        if med > ZERO:
+            low_bound = med * Decimal("0.40")
+            high_bound = med * Decimal("2.80")
+            for cand in target_candidates:
+                if cand.total_cost < low_bound or cand.total_cost > high_bound:
+                    if "price_outlier_check_variant" not in cand.notes:
+                        cand.notes.append("price_outlier_check_variant")
     all_by_unit = sorted(candidates, key=lambda c: (c.effective_unit_cost, c.quantity, c.total_cost))
 
     return OptimizationResult(

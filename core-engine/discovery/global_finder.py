@@ -37,6 +37,26 @@ EXCLUDED_HOST_SUFFIXES: tuple[str, ...] = (
     "tcgindex.io",
     "cardstand.app",
     "yugioh-card.com",
+    "tcgping.com",
+    "tcgprices.app",
+    "idealo.it",
+    "idealo.de",
+    "idealo.fr",
+    "idealo.es",
+    "idealo.co.uk",
+    "idealo.at",
+    "trovaprezzi.it",
+    "kelkoo.it",
+    "kelkoo.de",
+    "kelkoo.co.uk",
+    "kelkoo.fr",
+    "pricespy.co.uk",
+    "pricerunner.com",
+    "pricegrabber.com",
+    "shopzilla.com",
+    "geizhals.de",
+    "geizhals.at",
+    "geizhals.eu",
 )
 
 _TOKEN_RE = re.compile(r"[a-z0-9]{2,}", re.IGNORECASE)
@@ -44,9 +64,15 @@ _TOKEN_RE = re.compile(r"[a-z0-9]{2,}", re.IGNORECASE)
 
 _NON_PRODUCT_PATH_RE = re.compile(
     r"(?:/collections/|/categories?/|/category/|/product-category/|/price-guides/|"
-    r"/c/[^/]+|/search\b|/s\?k=|/blogs?/|/news/|/discover/|/price-list)",
+    r"/c/[^/]+|/search\b|/s\?k=|/blogs?/|/news/|/discover/|/price-list|"
+    r"/mazzi/?$|/prodotti/\d+/\d+/[a-z0-9-]+/?$)",
     re.IGNORECASE,
 )
+
+
+def is_excluded_host(domain: str) -> bool:
+    d = extract_domain(domain)
+    return bool(d) and any(d == bad or d.endswith(f".{bad}") for bad in EXCLUDED_HOST_SUFFIXES)
 
 _LOCALE_HOME_RE = re.compile(r"^/(?:[a-z]{2}(?:-[a-z]{2})?/?)?$", re.IGNORECASE)
 
@@ -73,9 +99,7 @@ def _is_candidate_url_valid(url: str, blocked_domains: list[str]) -> bool:
         return False
 
     domain = extract_domain(url)
-    if not domain:
-        return False
-    if any(domain == bad or domain.endswith(f".{bad}") for bad in EXCLUDED_HOST_SUFFIXES):
+    if not domain or is_excluded_host(domain):
         return False
     for blocked in blocked_domains:
         b = extract_domain(blocked)

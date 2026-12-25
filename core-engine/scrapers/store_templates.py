@@ -10,6 +10,7 @@ from typing import Any
 from bs4 import BeautifulSoup
 from sqlmodel import Session
 
+from discovery.normalizer import validate_gtin
 from engine.currency import (
     CurrencyService,
     convert_amount,
@@ -22,40 +23,45 @@ from models import ZERO, StoreKnowledge, quantize_money
 
 logger = logging.getLogger(__name__)
 
-CURRENCY_SYMBOLS: dict[str, str] = {
-    "€": "EUR",
-    "$": "USD",
-    "£": "GBP",
-    "¥": "JPY",
-    "chf": "CHF",
-    "fr.": "CHF",
-    "zł": "PLN",
-    "pln": "PLN",
-    "eur": "EUR",
-    "usd": "USD",
-    "gbp": "GBP",
-    "jpy": "JPY",
-    "cad": "CAD",
-    "aud": "AUD",
-    "sek": "SEK",
-    "dkk": "DKK",
-    "czk": "CZK",
-    "nok": "NOK",
-    "cny": "CNY",
-    "hkd": "HKD",
-    "krw": "KRW",
-}
+# Ordered unambiguous symbols checked before ISO-3 word-boundary codes.
+CURRENCY_SYMBOL_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("€", "EUR"),
+    ("£", "GBP"),
+    ("¥", "JPY"),
+    ("$", "USD"),
+    ("zł", "PLN"),
+)
+
+CURRENCY_ISO_CODES: tuple[str, ...] = (
+    "EUR", "USD", "GBP", "CHF", "PLN", "JPY", "CAD", "AUD", "SEK", "DKK",
+    "CZK", "NOK", "CNY", "HKD", "KRW", "MXN", "CLP", "BRL", "ARS", "COP",
+    "PEN", "SGD", "NZD", "TRY", "ZAR", "TWD", "THB", "MYR", "IDR", "INR", "PHP",
+)
+
+_CURRENCY_ISO_RE = re.compile(
+    r"(?<![A-Za-z])(" + "|".join(CURRENCY_ISO_CODES) + r")(?![A-Za-z])",
+    re.IGNORECASE,
+)
+_CHF_FR_RE = re.compile(r"(?<![A-Za-z])fr\.\s*\d|\d\s*fr\.(?![A-Za-z])", re.IGNORECASE)
 
 DOMAIN_DEFAULT_CURRENCY: tuple[tuple[str, str], ...] = (
     (".co.uk", "GBP"),
+    (".uk", "GBP"),
     (".com.mx", "MXN"),
     (".mx", "MXN"),
+    (".cl", "CLP"),
+    (".com.br", "BRL"),
+    (".br", "BRL"),
     (".ch", "CHF"),
     (".pl", "PLN"),
     (".se", "SEK"),
     (".dk", "DKK"),
     (".cz", "CZK"),
+    (".no", "NOK"),
+    (".co.jp", "JPY"),
     (".jp", "JPY"),
+    (".ca", "CAD"),
+    (".com.au", "AUD"),
     (".com", "USD"),
     (".it", "EUR"),
     (".de", "EUR"),
@@ -92,9 +98,74 @@ COUNTRY_SELECT_SELECTORS: tuple[str, ...] = (
 
 _NUMBER_RE = re.compile(r"[-+]?\d[\d.,\s\u00a0']*")
 _FREE_SHIP_RE = re.compile(
-    r"(?:free shipping|spedizione gratuita|kostenloser versand|livraison gratuite)"
-    r"[^0-9]{0,25}([€$£]?\s*\d[\d.,]*\s*(?:€|eur|usd|gbp|\$|£)?)",
+    r"(?:free shipping|free delivery|spedizione gratuita|kostenloser versand|versandkostenfrei|"
+    r"livraison gratuite|env[ií]o gratis|gratis verzending)"
+    r"[^0-9]{0,25}([€$£]?\s*\d[\d.,]*\s*(?:€|eur|usd|gbp|chf|pln|\$|£)?)",
     re.IGNORECASE,
+)
+
+_UNCONDITIONAL_FREE_SHIP_RE = re.compile(
+    r"\b(?:free shipping|free delivery|spedizione gratuita|kostenloser versand|"
+    r"versandkostenfrei|livraison gratuite|env[ií]o gratis)\b"
+    r"(?!\s*(?:on\s+orders|over|above|from|starting|orders|ab|da|per\s+ordini|sopra|"
+    r"oltre|d[èe]s|à\s+partir|desde|vanaf|boven|€|\$|£|\d))",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_SHIPPING_COST_RE = re.compile(
+    r"\b(?:shipping|delivery|spedizione|versand|versandkosten|livraison|env[ií]o)"
+    r"(?:\s+(?:cost|fee|costo|kosten|from|ab|da|starting\s+at|a\s+partire\s+da))?\s*[:\-]?\s*"
+    r"(?:([€$£]|chf|eur|usd|gbp)\s*(\d{1,3}(?:[.,]\d{2})?)|(\d{1,3}(?:[.,]\d{2})?)\s*(€|£|\$|(?:eur|usd|gbp|chf|pln)(?![A-Za-z])))",
+    re.IGNORECASE,
+)
+
+_PROMO_CODE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(?:use|apply|enter|promo|coupon|discount|voucher)\s+code\s*[:\-]?\s*[\"']?([A-Za-z0-9][A-Za-z0-9_-]{3,19})[\"']?",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:codice\s+sconto|codice\s+promo|usa\s+il\s+codice)\s*[:\-]?\s*[\"']?([A-Za-z0-9][A-Za-z0-9_-]{3,19})[\"']?",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:gutschein(?:code)?|rabattcode)\s*[:\-]?\s*[\"']?([A-Za-z0-9][A-Za-z0-9_-]{3,19})[\"']?",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:code\s+promo|code\s+r[ée]duction)\s*[:\-]?\s*[\"']?([A-Za-z0-9][A-Za-z0-9_-]{3,19})[\"']?",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:c[óo]digo\s+(?:de\s+)?descuento|c[óo]digo\s+promo)\s*[:\-]?\s*[\"']?([A-Za-z0-9][A-Za-z0-9_-]{3,19})[\"']?",
+        re.IGNORECASE,
+    ),
+)
+
+_PROMO_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "CODE", "CODES", "HERE", "MORE", "FREE", "NONE", "HTTP", "HTTPS", "HTML",
+        "NULL", "TRUE", "FALSE", "YOUR", "THIS", "THAT", "WITH", "FROM", "ONLY",
+        "SAVE", "PROMO", "COUPON", "APPLY", "ENTER", "CLICK", "BELOW", "ABOVE",
+        "TODAY", "CHECKOUT", "CART", "SHOP", "STORE", "OFFER", "VALID", "ORDER",
+        "EMAIL", "SIGN", "SUBSCRIBE", "INFO", "DETAILS", "TERMS", "CONDITIONS",
+        "APPLIES", "REQUIRED", "DISCOUNT", "VOUCHER", "GUTSCHEIN", "RABATT",
+        "SCONTO", "CODICE", "REMISE", "DESCUENTO", "PROMOCION", "PROMOZIONE",
+        "EXAMPLE", "TEST", "NAME", "PRICE", "EUR", "USD", "GBP", "CHF", "PLN",
+        "PAGE", "LINK", "FIELD", "BOX", "STEP", "WHEN", "WILL", "AUTO",
+    }
+)
+
+_BULK_VARIANT_RE = re.compile(
+    r"(?:^|[^a-z])display(?:[^a-z]|$)|\bbooster[\s_-]*box\b|\b(?:master|sealed)\s+case\b|"
+    r"\bcase\s+of\s+(?:[2-9]|\d{2,})\b|\b(?:box|pack|set|lot)\s+of\s+(?:[2-9]|\d{2,})\b|"
+    r"\bbundle\b|\d+\s*decks?\b|\(\s*(?:[2-9]|\d{2,})\s*\)",
+    re.IGNORECASE,
+)
+
+_MATCH_TOKEN_RE = re.compile(r"[a-z0-9]{2,}", re.IGNORECASE)
+_MATCH_STOPWORDS: frozenset[str] = frozenset(
+    {"the", "and", "for", "with", "edition", "version", "eng", "ita", "deu", "esp", "fra", "tcg", "yu", "gi", "oh", "yugioh"}
 )
 
 _DEPOSIT_RE = re.compile(
@@ -129,6 +200,7 @@ class RawOfferData:
     original_price: Decimal | None = None
     currency: str = "EUR"
     shipping_cost: Decimal = ZERO
+    shipping_known: bool = False
     free_shipping_threshold: Decimal | None = None
     in_stock: bool = True
     on_sale: bool = False
@@ -139,6 +211,9 @@ class RawOfferData:
     payment_methods: list[str] = field(default_factory=list)
     vat_included: bool | None = None
     is_deposit: bool = False
+    gtin: str | None = None
+    promo_hints: list[dict[str, Any]] = field(default_factory=list)
+    variant_flag: str | None = None
     extraction_method: str = "unknown"
     store_notes: str = ""
 
@@ -187,18 +262,110 @@ def parse_price_decimal(raw: Any) -> Decimal | None:
 
 def detect_currency(raw: str | None, domain: str, fallback: str = "EUR") -> str:
     if raw:
-        lowered = raw.strip().lower()
-        for symbol, code in CURRENCY_SYMBOLS.items():
-            if symbol in lowered:
-                return code
-        upper = raw.strip().upper()
-        if len(upper) == 3 and upper.isalpha():
+        text = raw.strip()
+        upper = text.upper()
+        if len(upper) == 3 and upper.isalpha() and upper in CURRENCY_ISO_CODES:
             return upper
+        for symbol, code in CURRENCY_SYMBOL_PATTERNS:
+            if symbol in text:
+                return code
+        if _CHF_FR_RE.search(text):
+            return "CHF"
+        iso_match = _CURRENCY_ISO_RE.search(text)
+        if iso_match:
+            return iso_match.group(1).upper()
     dom = domain.lower()
     for suffix, code in DOMAIN_DEFAULT_CURRENCY:
         if dom.endswith(suffix):
             return code
     return fallback
+
+
+def extract_shipping_hint(text: str) -> tuple[Decimal | None, bool, Decimal | None]:
+    """Return (shipping_cost, shipping_known, free_shipping_threshold) from visible text."""
+    threshold: Decimal | None = None
+    thresh_match = _FREE_SHIP_RE.search(text)
+    if thresh_match:
+        threshold = parse_price_decimal(thresh_match.group(1))
+
+    cost_match = _EXPLICIT_SHIPPING_COST_RE.search(text)
+    if cost_match:
+        raw_amount = cost_match.group(2) or cost_match.group(3)
+        parsed = parse_price_decimal(raw_amount)
+        if parsed is not None:
+            return parsed, True, threshold
+
+    if _UNCONDITIONAL_FREE_SHIP_RE.search(text):
+        return ZERO, True, threshold
+
+    return None, False, threshold
+
+
+def extract_promo_hints(html: str, domain: str) -> list[dict[str, Any]]:
+    """Extract only explicitly labeled promo codes present in the merchant's own HTML."""
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup.find_all(["script", "style", "svg", "noscript", "meta", "link", "iframe"]):
+        tag.decompose()
+    text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
+    if not text:
+        return []
+
+    seen: set[str] = set()
+    hints: list[dict[str, Any]] = []
+    for pattern in _PROMO_CODE_PATTERNS:
+        for match in pattern.finditer(text):
+            raw_code = match.group(1).strip("_-")
+            if len(raw_code) < 4 or len(raw_code) > 20:
+                continue
+            # Require either ALL-CAPS or at least one digit to avoid matching normal prose words.
+            if not (raw_code.isupper() or any(ch.isdigit() for ch in raw_code)):
+                continue
+            code = raw_code.upper()
+            if code in _PROMO_STOPWORDS or code in seen:
+                continue
+            if code.isdigit() and len(code) == 4 and code.startswith(("19", "20")):
+                continue
+            start = max(0, match.start() - 25)
+            end = min(len(text), match.end() + 45)
+            snippet = text[start:end].strip()[:120]
+            seen.add(code)
+            hints.append(
+                {
+                    "code": code,
+                    "context": snippet,
+                    "verified": False,
+                    "source": "store_page",
+                    "domain": domain,
+                }
+            )
+            if len(hints) >= 3:
+                return hints
+    return hints
+
+
+def detect_variant_mismatch(product_name: str, offer_title: str, offer_url: str) -> str | None:
+    """Flag bulk/display listings or unrelated category pages against the target product name."""
+    target = product_name.strip()
+    if not target:
+        return None
+
+    normalized_url = offer_url.replace("-", " ").replace("_", " ").replace("/", " ")
+    target_wants_bulk = bool(_BULK_VARIANT_RE.search(target))
+    if not target_wants_bulk:
+        if _BULK_VARIANT_RE.search(offer_title) or _BULK_VARIANT_RE.search(normalized_url):
+            return "variant_mismatch:display_or_bundle"
+
+    target_tokens = {t.lower() for t in _MATCH_TOKEN_RE.findall(target) if t.lower() not in _MATCH_STOPWORDS}
+    if len(target_tokens) >= 3:
+        haystack_tokens = {
+            t.lower()
+            for t in _MATCH_TOKEN_RE.findall(f"{offer_title} {normalized_url}")
+        }
+        overlap = len(target_tokens & haystack_tokens)
+        if (overlap / len(target_tokens)) < 0.35:
+            return "product_mismatch"
+
+    return None
 
 
 def _map_condition(value: str | None) -> str:
@@ -235,20 +402,22 @@ def _iter_json_ld_nodes(data: Any) -> list[dict[str, Any]]:
     return nodes
 
 
-def _extract_shipping_from_offer(offer_node: dict[str, Any]) -> tuple[Decimal, str | None, int | None]:
+def _extract_shipping_from_offer(offer_node: dict[str, Any]) -> tuple[Decimal, str | None, int | None, bool]:
     details = offer_node.get("shippingDetails")
     if isinstance(details, list):
         details = details[0] if details else None
     if not isinstance(details, dict):
-        return ZERO, None, None
+        return ZERO, None, None, False
 
     shipping_cost = ZERO
+    shipping_known = False
     ship_cur = None
     rate = details.get("shippingRate")
     if isinstance(rate, dict):
         parsed = parse_price_decimal(rate.get("value"))
         if parsed is not None:
             shipping_cost = parsed
+            shipping_known = True
         ship_cur = rate.get("currency")
 
     delivery_days = None
@@ -262,7 +431,20 @@ def _extract_shipping_from_offer(offer_node: dict[str, Any]) -> tuple[Decimal, s
                     delivery_days = int(max_val)
                 except (ValueError, TypeError):
                     delivery_days = None
-    return shipping_cost, ship_cur, delivery_days
+    return shipping_cost, ship_cur, delivery_days, shipping_known
+
+
+def _extract_gtin_from_node(node: dict[str, Any]) -> str | None:
+    for key in ("gtin13", "gtin14", "gtin12", "gtin8", "gtin", "mpn"):
+        val = node.get(key)
+        if val is None:
+            continue
+        if isinstance(val, list):
+            val = val[0] if val else None
+        cleaned = validate_gtin(str(val)) if val is not None else None
+        if cleaned:
+            return cleaned
+    return None
 
 
 def extract_json_ld_offer(html: str, url: str, domain: str, fallback_currency: str = "EUR") -> RawOfferData | None:
@@ -295,13 +477,18 @@ def extract_json_ld_offer(html: str, url: str, domain: str, fallback_currency: s
                 if price is None or price <= ZERO:
                     continue
                 currency = detect_currency(off.get("priceCurrency"), domain, fallback_currency)
-                shipping, _ship_cur, delivery_days = _extract_shipping_from_offer(off)
+                shipping, _ship_cur, delivery_days, shipping_known = _extract_shipping_from_offer(off)
                 avail = _map_availability(str(off.get("availability", "")))
                 condition = _map_condition(str(off.get("itemCondition", "") or node.get("itemCondition", "")))
                 title = str(node.get("name") or "").strip()
                 desc = str(node.get("description") or "").strip()
                 page_text_sample = soup.get_text(" ", strip=True)[:6000]
                 is_deposit = bool(_DEPOSIT_RE.search(f"{title} {desc} {page_text_sample}"))
+                gtin = _extract_gtin_from_node(node) or _extract_gtin_from_node(off)
+                hint_ship, hint_ship_known, threshold = extract_shipping_hint(page_text_sample)
+                if not shipping_known and hint_ship_known and hint_ship is not None:
+                    shipping = hint_ship
+                    shipping_known = True
                 return RawOfferData(
                     url=url,
                     domain=domain,
@@ -309,10 +496,14 @@ def extract_json_ld_offer(html: str, url: str, domain: str, fallback_currency: s
                     unit_price=price,
                     currency=currency,
                     shipping_cost=shipping,
+                    shipping_known=shipping_known,
+                    free_shipping_threshold=threshold,
                     in_stock=avail,
                     condition=condition,
                     delivery_days=delivery_days,
                     is_deposit=is_deposit,
+                    gtin=gtin,
+                    promo_hints=extract_promo_hints(html, domain),
                     extraction_method="json_ld",
                     store_notes="partial_deposit_detected" if is_deposit else "",
                 )
@@ -330,6 +521,7 @@ def extract_meta_or_dom_offer(html: str, url: str, domain: str, fallback_currenc
                 return str(tag["content"]).strip()
         return None
 
+    price_from_dom = False
     raw_price = (
         _meta("product:price:amount", "og:price:amount", "twitter:data1")
         or (soup.find(attrs={"itemprop": "price"}).get("content") if soup.find(attrs={"itemprop": "price"}) else None)
@@ -338,6 +530,7 @@ def extract_meta_or_dom_offer(html: str, url: str, domain: str, fallback_currenc
         item_price = soup.find(attrs={"itemprop": "price"})
         if item_price:
             raw_price = item_price.get_text(strip=True)
+            price_from_dom = True
 
     # Scoped storefront DOM selectors (Amazon buy-box / common shop templates)
     if not raw_price:
@@ -355,14 +548,18 @@ def extract_meta_or_dom_offer(html: str, url: str, domain: str, fallback_currenc
                 candidate = el.get("content") or el.get_text(strip=True)
                 if candidate and parse_price_decimal(candidate):
                     raw_price = str(candidate).strip()
+                    price_from_dom = True
                     break
 
     price = parse_price_decimal(raw_price)
     if price is None or price <= ZERO:
         return None
 
+    # Prefer the currency symbol/code inside a matched DOM buy-box element over generic meta tags.
+    dom_currency = detect_currency(raw_price, "", "") if (price_from_dom and raw_price) else ""
     raw_currency = (
-        _meta("product:price:currency", "og:price:currency")
+        dom_currency
+        or _meta("product:price:currency", "og:price:currency")
         or (soup.find(attrs={"itemprop": "priceCurrency"}).get("content") if soup.find(attrs={"itemprop": "priceCurrency"}) else None)
         or raw_price
     )
@@ -379,17 +576,23 @@ def extract_meta_or_dom_offer(html: str, url: str, domain: str, fallback_currenc
     hints = detect_store_hints(html, domain)
     page_text_sample = soup.get_text(" ", strip=True)[:6000]
     is_deposit = bool(_DEPOSIT_RE.search(f"{title} {page_text_sample}"))
+    ship_cost, ship_known, threshold = extract_shipping_hint(page_text_sample)
+    if threshold is None:
+        threshold = hints.get("free_shipping_threshold")
     return RawOfferData(
         url=url,
         domain=domain,
         title=title[:400],
         unit_price=price,
         currency=currency,
-        free_shipping_threshold=hints.get("free_shipping_threshold"),
+        shipping_cost=ship_cost if ship_cost is not None else ZERO,
+        shipping_known=ship_known,
+        free_shipping_threshold=threshold,
         in_stock=in_stock,
         payment_methods=hints.get("payment_methods", []),
         vat_included=hints.get("vat_included"),
         is_deposit=is_deposit,
+        promo_hints=extract_promo_hints(html, domain),
         extraction_method="meta_template",
         store_notes="partial_deposit_detected" if is_deposit else hints.get("notes", ""),
     )
