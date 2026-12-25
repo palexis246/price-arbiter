@@ -69,17 +69,18 @@ def create_sqlite_engine(database_path: str | Path) -> Engine:
         db_file.parent.mkdir(parents=True, exist_ok=True)
         engine = create_engine(
             f"sqlite:///{db_file.resolve()}",
-            connect_args={"check_same_thread": False},
+            connect_args={"check_same_thread": False, "timeout": 30.0},
         )
 
     @event.listens_for(engine, "connect")
     def _set_sqlite_pragmas(dbapi_conn: Any, _connection_record: Any) -> None:
         cursor = dbapi_conn.cursor()
         cursor.execute("PRAGMA foreign_keys=ON;")
-        cursor.execute("PRAGMA busy_timeout=5000;")
+        cursor.execute("PRAGMA busy_timeout=30000;")
         if not is_memory:
             cursor.execute("PRAGMA journal_mode=WAL;")
             cursor.execute("PRAGMA synchronous=NORMAL;")
+            cursor.execute("PRAGMA temp_store=MEMORY;")
         cursor.close()
 
     return engine

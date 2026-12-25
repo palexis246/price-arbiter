@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 from typing import Any
@@ -221,7 +222,9 @@ class DossierBuilder:
                         client=http,
                     )
                     if "pdf" in ctype or url.lower().endswith(".pdf") or raw_bytes[:4] == b"%PDF":
-                        text = extract_pdf_text(raw_bytes, max_pages=self.settings.max_pdf_pages)
+                        text = await asyncio.to_thread(
+                            extract_pdf_text, raw_bytes, max_pages=self.settings.max_pdf_pages
+                        )
                         if text:
                             collected.append(
                                 {
@@ -251,7 +254,9 @@ class DossierBuilder:
                     )
                     if "html" not in ctype and "text" not in ctype:
                         continue
-                    text = extract_article_text(raw_bytes.decode("utf-8", errors="ignore"))
+                    text = await asyncio.to_thread(
+                        extract_article_text, raw_bytes.decode("utf-8", errors="ignore")
+                    )
                     if text:
                         collected.append(
                             {

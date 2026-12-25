@@ -1,156 +1,343 @@
-<div class="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-6">
+<div class="anim-panel bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-6 space-y-5 shadow-xl shadow-black/25">
+  <!-- Header -->
   <div class="flex items-start justify-between gap-4">
     <div>
-      <h2 class="text-lg font-semibold text-slate-100">{{ product.name }}</h2>
-      <p class="text-xs font-mono text-slate-400 mt-1">
-        Target qty: {{ product.target_qty }} &middot; Currency: {{ optimization.currency }}
+      <h2 class="text-lg font-semibold text-slate-100 tracking-tight">{{ product.name }}</h2>
+      <p class="text-xs font-mono text-slate-400 mt-0.5">
+        Target qty {{ product.target_qty }} &middot; {{ optimization.currency }}
+        {% if product.identifier %} &middot; {{ product.identifier }}{% endif %}
       </p>
     </div>
     <button
+      type="button"
       onclick="document.getElementById('detail-panel').classList.add('hidden')"
-      class="text-xs px-3 py-1 rounded-md bg-slate-950 border border-slate-800 text-slate-400 hover:text-slate-200"
+      class="text-xs px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-400 hover:text-slate-100 hover:border-slate-700 transition"
     >
       Close
     </button>
   </div>
 
-  <!-- 30-day chart -->
-  <div class="bg-slate-950 border border-slate-800 rounded-lg p-4">
-    <h3 class="text-xs font-mono uppercase tracking-wider text-slate-400 mb-3">30-Day Effective Unit Price</h3>
-    {% if history_values %}
-    <div class="h-56">
-      <canvas id="price-chart-{{ product.id }}"></canvas>
+  <!-- 4-Card KPI strip -->
+  <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+    <div class="bg-slate-950 border border-slate-800/90 rounded-xl p-3.5">
+      <div class="text-[11px] font-mono text-slate-500 uppercase tracking-wider">Best Landed</div>
+      {% if optimization.best_for_target_qty %}
+      <div class="text-xl font-mono font-bold text-emerald-400 mt-1">
+        {{ optimization.best_for_target_qty.total_cost }} <span class="text-xs font-normal text-slate-400">{{ optimization.currency }}</span>
+      </div>
+      <a href="{{ optimization.best_for_target_qty.url }}" target="_blank" rel="noopener noreferrer" class="text-[11px] font-mono text-emerald-300/90 hover:underline truncate block mt-0.5">
+        {{ optimization.best_for_target_qty.domain }}
+      </a>
+      {% else %}
+      <div class="text-lg font-mono text-slate-500 mt-1">n/a</div>
+      {% endif %}
     </div>
-    <script>
-      (function () {
-        const ctx = document.getElementById('price-chart-{{ product.id }}');
-        if (!ctx) return;
-        new Chart(ctx, {
-          type: 'line',
-          data: {
-            labels: {{ history_labels | tojson }},
-            datasets: [{
-              label: 'Effective Unit Cost ({{ optimization.currency }})',
-              data: {{ history_values | tojson }},
-              borderColor: '#34d399',
-              backgroundColor: 'rgba(52, 211, 153, 0.12)',
-              fill: true,
-              tension: 0.25,
-              pointRadius: 3
-            }]
-          },
-          options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            scales: {
-              x: { ticks: { color: '#94a3b8' }, grid: { color: '#1e293b' } },
-              y: { ticks: { color: '#94a3b8' }, grid: { color: '#1e293b' } }
-            },
-            plugins: {
-              legend: { labels: { color: '#cbd5e1' } }
-            }
-          }
-        });
-      })();
-    </script>
-    {% else %}
-    <p class="text-xs text-slate-500">No historical snapshots recorded yet.</p>
-    {% endif %}
+
+    <div class="bg-slate-950 border border-slate-800/90 rounded-xl p-3.5">
+      <div class="text-[11px] font-mono text-slate-500 uppercase tracking-wider">30-Day Avg</div>
+      <div class="text-xl font-mono font-semibold text-slate-100 mt-1">
+        {% if stats.avg_30d %}{{ stats.avg_30d }} <span class="text-xs font-normal text-slate-400">{{ optimization.currency }}</span>{% else %}-{% endif %}
+      </div>
+      <div class="text-[11px] font-mono text-slate-400 mt-0.5">
+        {% if stats.discount_vs_avg_30d_pct and (stats.discount_vs_avg_30d_pct | float) > 0 %}
+        <span class="text-emerald-300">-{{ stats.discount_vs_avg_30d_pct }}% below avg</span>
+        {% elif stats.avg_30d %}
+        Baseline window
+        {% else %}
+        Building history
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="bg-slate-950 border border-slate-800/90 rounded-xl p-3.5">
+      <div class="text-[11px] font-mono text-slate-500 uppercase tracking-wider">All-Time Low</div>
+      <div class="text-xl font-mono font-semibold text-emerald-300 mt-1">
+        {% if stats.historical_low %}{{ stats.historical_low }} <span class="text-xs font-normal text-slate-400">{{ optimization.currency }}</span>{% else %}-{% endif %}
+      </div>
+      <div class="text-[11px] font-mono text-slate-500 mt-0.5">Observed landed cost</div>
+    </div>
+
+    <div class="bg-slate-950 border border-slate-800/90 rounded-xl p-3.5">
+      <div class="text-[11px] font-mono text-slate-500 uppercase tracking-wider">Verified Offers</div>
+      <div class="text-xl font-mono font-semibold text-slate-100 mt-1">
+        {{ stats.priced_count }} <span class="text-xs font-normal text-slate-500">/ {{ stats.total_offers }}</span>
+      </div>
+      <div class="text-[11px] font-mono text-slate-400 mt-0.5">
+        {% if stats.blocked_count > 0 %}<span class="text-amber-300">{{ stats.blocked_count }} blocked</span>{% else %}No bot gates{% endif %}
+      </div>
+    </div>
   </div>
 
-  <!-- Offer comparison table -->
-  <div>
-    <h3 class="text-xs font-mono uppercase tracking-wider text-slate-400 mb-2">Evaluated Offers</h3>
-    {% if optimization.candidates %}
-    <div class="overflow-x-auto border border-slate-800 rounded-lg">
+  <!-- 3-Tab Switcher -->
+  <div class="border-b border-slate-800 flex gap-5 text-xs font-medium overflow-x-auto">
+    <button
+      type="button"
+      data-detail-tab="charts-{{ product.id }}"
+      onclick="switchDetailTab({{ product.id }}, 'charts')"
+      class="pb-2.5 border-b-2 border-emerald-400 text-emerald-300 whitespace-nowrap transition"
+    >
+      Charts &amp; Trends
+    </button>
+    <button
+      type="button"
+      data-detail-tab="offers-{{ product.id }}"
+      onclick="switchDetailTab({{ product.id }}, 'offers')"
+      class="pb-2.5 border-b-2 border-transparent text-slate-400 hover:text-slate-200 whitespace-nowrap transition"
+    >
+      Offers &amp; Coupons ({{ target_candidates | length }})
+    </button>
+    <button
+      type="button"
+      data-detail-tab="dossier-{{ product.id }}"
+      onclick="switchDetailTab({{ product.id }}, 'dossier')"
+      class="pb-2.5 border-b-2 border-transparent text-slate-400 hover:text-slate-200 whitespace-nowrap transition"
+    >
+      Technical Dossier
+    </button>
+  </div>
+
+  <!-- Tab 1: Animated Charts -->
+  <div id="tab-charts-{{ product.id }}" class="tab-pane active space-y-5">
+    <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+      <!-- Price history area chart -->
+      <div class="bg-slate-950 border border-slate-800/90 rounded-xl p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <h3 class="text-xs font-mono uppercase tracking-wider text-slate-400">Price History</h3>
+          <div class="inline-flex bg-slate-900 border border-slate-800 rounded-lg p-0.5 text-[11px] font-mono">
+            {% for label, dval in [('7D', 7), ('30D', 30), ('90D', 90), ('ALL', 365)] %}
+            <button
+              type="button"
+              data-range-btn="{{ product.id }}"
+              data-days="{{ dval }}"
+              onclick="updateHistoryRange({{ product.id }}, {{ dval }})"
+              class="px-2 py-1 rounded-md transition {% if days == dval %}bg-emerald-400 text-slate-950 font-semibold{% else %}text-slate-400 hover:text-slate-100{% endif %}"
+            >
+              {{ label }}
+            </button>
+            {% endfor %}
+          </div>
+        </div>
+        <div class="h-60 relative">
+          <canvas id="price-chart-{{ product.id }}"></canvas>
+          {% if not history_values %}
+          <div class="absolute inset-0 flex items-center justify-center text-xs text-slate-500">
+            No price snapshots recorded yet. Refresh or add a price to start plotting.
+          </div>
+          {% endif %}
+        </div>
+      </div>
+
+      <!-- Store landed-cost stacked bar chart -->
+      <div class="bg-slate-950 border border-slate-800/90 rounded-xl p-4">
+        <div class="flex items-center justify-between gap-2 mb-3">
+          <h3 class="text-xs font-mono uppercase tracking-wider text-slate-400">Store Cost Breakdown</h3>
+          <span class="text-[11px] font-mono text-slate-500">qty {{ product.target_qty }} ({{ optimization.currency }})</span>
+        </div>
+        <div class="h-60 relative">
+          <canvas id="breakdown-chart-{{ product.id }}"></canvas>
+          {% if not target_candidates %}
+          <div class="absolute inset-0 flex items-center justify-center text-xs text-slate-500">
+            No eligible offers to compare yet.
+          </div>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tab 2: Offers & Coupons -->
+  <div id="tab-offers-{{ product.id }}" class="tab-pane space-y-5">
+    {% if multi_unit_tip %}
+    <div class="text-xs text-amber-300 bg-amber-950/35 border border-amber-800/50 rounded-xl px-4 py-2.5 font-mono flex flex-wrap items-center justify-between gap-2">
+      <span>
+        Multi-unit tip: buying <strong>{{ multi_unit_tip.quantity }}</strong> on {{ multi_unit_tip.domain }} lowers effective unit cost to <strong>{{ multi_unit_tip.effective_unit_cost }} {{ optimization.currency }}</strong> (total {{ multi_unit_tip.total_cost }}).
+      </span>
+    </div>
+    {% endif %}
+
+    {% if target_candidates %}
+    <div class="overflow-x-auto border border-slate-800 rounded-xl">
       <table class="w-full text-xs font-mono text-left">
         <thead class="bg-slate-950 text-slate-400 border-b border-slate-800">
           <tr>
-            <th class="py-2 px-3">Domain</th>
-            <th class="py-2 px-3">Origin</th>
-            <th class="py-2 px-3">Qty</th>
-            <th class="py-2 px-3">Goods (Orig)</th>
-            <th class="py-2 px-3">Ship</th>
-            <th class="py-2 px-3">VAT+Duty</th>
-            <th class="py-2 px-3">Discount</th>
-            <th class="py-2 px-3 text-right">Total</th>
+            <th class="py-2.5 px-3">Store</th>
+            <th class="py-2.5 px-3">Origin</th>
+            <th class="py-2.5 px-3">Goods</th>
+            <th class="py-2.5 px-3">Ship</th>
+            <th class="py-2.5 px-3">VAT+Duty</th>
+            <th class="py-2.5 px-3">Discount</th>
+            <th class="py-2.5 px-3 text-right">Total</th>
+            <th class="py-2.5 px-2"></th>
           </tr>
         </thead>
         <tbody class="divide-y divide-slate-800/80">
-          {% for c in optimization.candidates %}
-          <tr class="hover:bg-slate-950/60">
-            <td class="py-2 px-3">
-              <a href="{{ c.url }}" target="_blank" rel="noopener noreferrer" class="text-emerald-300 hover:underline">{{ c.domain }}</a>
-            </td>
-            <td class="py-2 px-3 text-slate-400">{{ c.ships_from_country or '-' }}</td>
-            <td class="py-2 px-3">{{ c.quantity }}</td>
-            <td class="py-2 px-3">
-              {{ c.goods_subtotal }}
-              {% if c.raw_currency and c.raw_currency != optimization.currency %}
-              <span class="text-slate-500">({{ c.raw_unit_price }} {{ c.raw_currency }})</span>
+          {% for c in target_candidates %}
+          <tr class="hover:bg-slate-950/60 transition">
+            <td class="py-2.5 px-3">
+              <div class="flex items-center gap-2">
+                {% if loop.first %}
+                <span class="px-1.5 py-0.5 rounded bg-emerald-400/15 border border-emerald-400/30 text-emerald-300 text-[10px]">#1</span>
+                {% endif %}
+                <a href="{{ c.url }}" target="_blank" rel="noopener noreferrer" class="text-emerald-300 hover:underline">{{ c.domain }}</a>
+              </div>
+              {% if c.applied_coupons %}
+              <div class="text-[10px] text-emerald-400/80 mt-0.5">{{ c.applied_coupons | join(', ') }}</div>
               {% endif %}
             </td>
-            <td class="py-2 px-3">{{ c.shipping_cost }}</td>
-            <td class="py-2 px-3">{{ c.estimated_vat }} / {{ c.estimated_duty }}</td>
-            <td class="py-2 px-3 text-emerald-300">-{{ c.discount_total }}</td>
-            <td class="py-2 px-3 text-right font-bold text-emerald-400">{{ c.total_cost }}</td>
+            <td class="py-2.5 px-3 text-slate-400">{{ c.ships_from_country or '-' }}</td>
+            <td class="py-2.5 px-3">
+              {{ c.goods_subtotal }}
+              {% if c.raw_currency and c.raw_currency != optimization.currency %}
+              <span class="text-slate-500 block text-[10px]">{{ c.raw_unit_price }} {{ c.raw_currency }}</span>
+              {% endif %}
+            </td>
+            <td class="py-2.5 px-3">{{ c.shipping_cost }}</td>
+            <td class="py-2.5 px-3">{{ c.estimated_vat }} / {{ c.estimated_duty }}</td>
+            <td class="py-2.5 px-3 text-emerald-300">-{{ c.discount_total }}</td>
+            <td class="py-2.5 px-3 text-right font-bold text-emerald-400">{{ c.total_cost }}</td>
+            <td class="py-2.5 px-2 text-right">
+              {% if c.offer_id %}
+              <button
+                type="button"
+                onclick="deleteOffer({{ product.id }}, {{ c.offer_id }})"
+                class="text-slate-500 hover:text-rose-400 px-1.5 py-0.5 rounded transition"
+                title="Remove offer"
+              >
+                &times;
+              </button>
+              {% endif %}
+            </td>
           </tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
     {% else %}
-    <p class="text-xs text-slate-500">No eligible offers passed current preference filters.</p>
+    <p class="text-xs text-slate-500 bg-slate-950 border border-slate-800 rounded-xl p-4">No eligible offers passed current preference filters.</p>
     {% endif %}
-    <form onsubmit="return addManualOffer(event, {{ product.id }})" class="mt-3 grid grid-cols-1 sm:grid-cols-12 gap-2">
-      <input
-        name="url"
-        type="url"
-        required
-        placeholder="Store product URL (leave price blank to scrape automatically)"
-        class="sm:col-span-6 rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
-      >
-      <input
-        name="unit_price"
-        type="number"
-        step="0.01"
-        min="0.01"
-        placeholder="Price (opt.)"
-        class="sm:col-span-2 rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
-      >
-      <input
-        name="shipping_cost"
-        type="number"
-        step="0.01"
-        min="0"
-        placeholder="Ship (opt.)"
-        class="sm:col-span-1 rounded-lg bg-slate-950 border border-slate-800 px-2 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
-      >
-      <select
-        name="currency"
-        class="sm:col-span-1 rounded-lg bg-slate-950 border border-slate-800 px-1.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-400"
-      >
-        <option value="EUR">EUR</option>
-        <option value="USD">USD</option>
-        <option value="GBP">GBP</option>
-        <option value="CHF">CHF</option>
-        <option value="MXN">MXN</option>
-        <option value="PLN">PLN</option>
-      </select>
-      <button type="submit" class="sm:col-span-2 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-100">
-        Add Offer
-      </button>
-    </form>
+
+    <!-- Add offer / manual price -->
+    <div class="bg-slate-950 border border-slate-800/90 rounded-xl p-4 space-y-2.5">
+      <div class="text-[11px] font-mono uppercase tracking-wider text-slate-400">Add Store URL or Manual Price</div>
+      <form onsubmit="return addManualOffer(event, {{ product.id }})" class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+        <input
+          name="url"
+          type="url"
+          required
+          placeholder="Store product URL (leave price blank to scrape)"
+          class="sm:col-span-6 rounded-lg bg-slate-900 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
+        >
+        <input
+          name="unit_price"
+          type="number"
+          step="0.01"
+          min="0.01"
+          placeholder="Price (opt.)"
+          class="sm:col-span-2 rounded-lg bg-slate-900 border border-slate-800 px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
+        >
+        <input
+          name="shipping_cost"
+          type="number"
+          step="0.01"
+          min="0"
+          placeholder="Ship"
+          class="sm:col-span-1 rounded-lg bg-slate-900 border border-slate-800 px-2 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
+        >
+        <select
+          name="currency"
+          class="sm:col-span-1 rounded-lg bg-slate-900 border border-slate-800 px-1.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-400"
+        >
+          <option value="EUR">EUR</option>
+          <option value="USD">USD</option>
+          <option value="GBP">GBP</option>
+          <option value="CHF">CHF</option>
+          <option value="MXN">MXN</option>
+          <option value="PLN">PLN</option>
+        </select>
+        <button type="submit" class="sm:col-span-2 px-3 py-1.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-semibold text-xs transition active:scale-95">
+          Add Offer
+        </button>
+      </form>
+    </div>
+
+    <!-- Coupons -->
+    <div class="bg-slate-950 border border-slate-800/90 rounded-xl p-4 space-y-3">
+      <div class="text-[11px] font-mono uppercase tracking-wider text-slate-400">Coupons</div>
+      {% if coupons %}
+      <div class="flex flex-wrap gap-2">
+        {% for cp in coupons %}
+        <span class="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-xs font-mono text-slate-200">
+          <span class="text-emerald-300 font-semibold">{{ cp.code }}</span>
+          <span class="text-slate-400">{{ cp.domain }}</span>
+          <span class="text-slate-300">
+            {% if cp.discount_type == 'percent' %}-{{ cp.discount_value }}%
+            {% elif cp.discount_type == 'free_shipping' %}free ship
+            {% else %}-{{ cp.discount_value }} {{ cp.currency }}{% endif %}
+          </span>
+          <button
+            type="button"
+            onclick="deleteCoupon({{ product.id }}, {{ cp.id }})"
+            class="text-slate-500 hover:text-rose-400 transition"
+            title="Remove coupon"
+          >
+            &times;
+          </button>
+        </span>
+        {% endfor %}
+      </div>
+      {% endif %}
+      <form onsubmit="return addCoupon(event, {{ product.id }})" class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+        <input
+          name="domain"
+          type="text"
+          required
+          placeholder="store.example"
+          class="sm:col-span-3 rounded-lg bg-slate-900 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
+        >
+        <input
+          name="code"
+          type="text"
+          required
+          placeholder="CODE10"
+          class="sm:col-span-2 rounded-lg bg-slate-900 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 font-mono uppercase focus:outline-none focus:border-emerald-400"
+        >
+        <select
+          name="discount_type"
+          class="sm:col-span-2 rounded-lg bg-slate-900 border border-slate-800 px-2 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-400"
+        >
+          <option value="fixed">Fixed</option>
+          <option value="percent">Percent</option>
+          <option value="free_shipping">Free ship</option>
+        </select>
+        <input
+          name="discount_value"
+          type="number"
+          step="0.01"
+          min="0"
+          value="0"
+          placeholder="Value"
+          class="sm:col-span-2 rounded-lg bg-slate-900 border border-slate-800 px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-400"
+        >
+        <label class="sm:col-span-1 flex items-center justify-center gap-1 text-[11px] text-slate-300 cursor-pointer" title="Stackable with other coupons">
+          <input name="stackable" type="checkbox" class="accent-emerald-400">
+          Stack
+        </label>
+        <button type="submit" class="sm:col-span-2 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-100 transition active:scale-95">
+          Add Coupon
+        </button>
+      </form>
+    </div>
+
     {% if optimization.excluded_offers %}
-    <details class="mt-3 bg-slate-950 border border-slate-800/80 rounded-lg p-3">
-      <summary class="text-[11px] font-mono uppercase tracking-wider text-slate-500 cursor-pointer hover:text-slate-300">
+    <details class="bg-slate-950 border border-slate-800/80 rounded-xl p-3.5">
+      <summary class="text-[11px] font-mono uppercase tracking-wider text-slate-400 cursor-pointer hover:text-slate-200 transition">
         Excluded Offers ({{ optimization.excluded_offers | length }})
       </summary>
-      <div class="mt-2 space-y-1 max-h-56 overflow-y-auto">
+      <div class="mt-2.5 space-y-1.5 max-h-56 overflow-y-auto">
         {% for url, reasons in optimization.excluded_offers.items() %}
-        <div class="text-[11px] font-mono text-slate-400 flex flex-wrap gap-x-2">
-          <a href="{{ url }}" target="_blank" rel="noopener noreferrer" class="text-slate-300 hover:underline truncate max-w-md">{{ url }}</a>
-          <span class="text-rose-400/90">[{{ reasons | join(', ') }}]</span>
+        <div class="text-[11px] font-mono text-slate-400 flex flex-wrap gap-x-2 items-center">
+          <a href="{{ url }}" target="_blank" rel="noopener noreferrer" class="text-slate-300 hover:text-emerald-300 hover:underline truncate max-w-md">{{ url }}</a>
+          <span class="px-1.5 py-0.5 rounded bg-rose-950/60 border border-rose-900/60 text-rose-300 text-[10px]">{{ reasons | join(', ') }}</span>
         </div>
         {% endfor %}
       </div>
@@ -158,68 +345,250 @@
     {% endif %}
   </div>
 
-  <!-- Technical Dossier -->
-  <div class="bg-slate-950 border border-slate-800 rounded-lg p-4 space-y-4">
-    <div class="flex items-center justify-between gap-2">
-      <h3 class="text-xs font-mono uppercase tracking-wider text-slate-400">Technical Dossier &amp; Indexed Notes</h3>
-      <button
-        onclick="rebuildDossier({{ product.id }})"
-        class="text-xs px-3 py-1 rounded-md bg-slate-900 border border-slate-700 hover:border-emerald-400/60 text-emerald-300"
-      >
-        Build / Rebuild Dossier
-      </button>
-    </div>
-    {% if dossier %}
-    <p class="text-sm text-slate-200">{{ dossier.summary }}</p>
-    {% if dossier.key_specs %}
-    <dl class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 text-xs">
-      {% for k, v in dossier.key_specs.items() %}
-      <div class="flex justify-between border-b border-slate-800/70 py-1">
-        <dt class="text-slate-400">{{ k }}</dt>
-        <dd class="font-mono text-slate-200 text-right">{{ v }}</dd>
+  <!-- Tab 3: Technical Dossier -->
+  <div id="tab-dossier-{{ product.id }}" class="tab-pane">
+    <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-4">
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="text-xs font-mono uppercase tracking-wider text-slate-400">Technical Dossier &amp; Indexed Notes</h3>
+        <button
+          type="button"
+          onclick="rebuildDossier({{ product.id }})"
+          class="text-xs px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-emerald-400/60 text-emerald-300 transition active:scale-95"
+        >
+          Build / Rebuild Dossier
+        </button>
       </div>
-      {% endfor %}
-    </dl>
-    {% endif %}
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-      <div>
-        <h4 class="font-semibold text-emerald-400 mb-1">Pros</h4>
-        <ul class="list-disc list-inside space-y-1 text-slate-300">
-          {% for item in dossier.pros %}<li>{{ item }}</li>{% endfor %}
-        </ul>
+      {% if dossier %}
+      <p class="text-sm text-slate-200 leading-relaxed">{{ dossier.summary }}</p>
+      {% if dossier.key_specs %}
+      <dl class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 text-xs">
+        {% for k, v in dossier.key_specs.items() %}
+        <div class="flex justify-between border-b border-slate-800/70 py-1.5 gap-3">
+          <dt class="text-slate-400">{{ k }}</dt>
+          <dd class="font-mono text-slate-200 text-right">{{ v }}</dd>
+        </div>
+        {% endfor %}
+      </dl>
+      {% endif %}
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+        <div class="bg-slate-900/60 border border-slate-800/80 rounded-lg p-3">
+          <h4 class="font-semibold text-emerald-400 mb-1.5">Pros</h4>
+          <ul class="list-disc list-inside space-y-1 text-slate-300">
+            {% for item in dossier.pros %}<li>{{ item }}</li>{% endfor %}
+          </ul>
+        </div>
+        <div class="bg-slate-900/60 border border-slate-800/80 rounded-lg p-3">
+          <h4 class="font-semibold text-rose-400 mb-1.5">Cons &amp; Known Issues</h4>
+          <ul class="list-disc list-inside space-y-1 text-slate-300">
+            {% for item in dossier.cons_and_known_issues %}<li>{{ item }}</li>{% endfor %}
+          </ul>
+        </div>
       </div>
-      <div>
-        <h4 class="font-semibold text-rose-400 mb-1">Cons &amp; Known Issues</h4>
-        <ul class="list-disc list-inside space-y-1 text-slate-300">
-          {% for item in dossier.cons_and_known_issues %}<li>{{ item }}</li>{% endfor %}
-        </ul>
-      </div>
-    </div>
-    <p class="text-xs text-slate-400 border-t border-slate-800 pt-2">
-      <strong class="text-slate-200">Verdict:</strong> {{ dossier.buying_verdict }}
-    </p>
-    {% else %}
-    <p class="text-xs text-slate-500">No dossier indexed yet.</p>
-    {% endif %}
+      <p class="text-xs text-slate-400 border-t border-slate-800 pt-2.5">
+        <strong class="text-slate-200">Verdict:</strong> {{ dossier.buying_verdict }}
+      </p>
+      {% else %}
+      <p class="text-xs text-slate-500">No dossier indexed yet. Click Build / Rebuild Dossier to gather datasheets and reviews.</p>
+      {% endif %}
 
-    <!-- FTS5 Q&A -->
-    <form onsubmit="return askDossier(event, {{ product.id }})" class="flex gap-2 pt-2 border-t border-slate-800">
-      <input
-        name="q"
-        type="text"
-        required
-        placeholder="Ask a technical question from indexed PDFs/reviews..."
-        class="flex-1 rounded-lg bg-slate-900 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
-      >
-      <button type="submit" class="px-3 py-1.5 rounded-lg bg-emerald-400 text-slate-950 font-semibold text-xs">
-        Ask
-      </button>
-    </form>
-    <div id="ask-output-{{ product.id }}" class="text-xs text-slate-300 whitespace-pre-wrap"></div>
+      <!-- FTS5 Q&A -->
+      <form onsubmit="return askDossier(event, {{ product.id }})" class="flex gap-2 pt-3 border-t border-slate-800">
+        <input
+          name="q"
+          type="text"
+          required
+          placeholder="Ask a technical question from indexed PDFs/reviews..."
+          class="flex-1 rounded-lg bg-slate-900 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
+        >
+        <button type="submit" class="px-3.5 py-1.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-semibold text-xs transition active:scale-95">
+          Ask
+        </button>
+      </form>
+      <div id="ask-output-{{ product.id }}" class="text-xs text-slate-300 whitespace-pre-wrap leading-relaxed"></div>
+    </div>
   </div>
 </div>
 
 <script>
+  (function () {
+    const pid = {{ product.id }};
+    const currency = {{ optimization.currency | tojson }};
+    const historyLabels = {{ history_labels | tojson }};
+    const historyValues = {{ history_values | tojson }};
+    const historyDomains = {{ history_domains | tojson }};
+    const avgValue = {{ avg_line_value | tojson }};
+    const candidates = {{ target_candidates[:6] | tojson }};
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    function createAreaGradient(ctx, chartArea) {
+      const g = ctx.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
+      g.addColorStop(0, 'rgba(52, 211, 153, 0.36)');
+      g.addColorStop(1, 'rgba(52, 211, 153, 0.0)');
+      return g;
+    }
+
+    const tooltipTheme = {
+      backgroundColor: 'rgba(15, 23, 42, 0.94)',
+      titleColor: '#f1f5f9',
+      bodyColor: '#cbd5e1',
+      borderColor: 'rgba(148, 163, 184, 0.2)',
+      borderWidth: 1,
+      padding: 10,
+      boxPadding: 5,
+      usePointStyle: true,
+    };
+
+    const priceCanvas = document.getElementById(`price-chart-${pid}`);
+    if (priceCanvas && historyValues.length > 0) {
+      const existing = Chart.getChart(priceCanvas);
+      if (existing) existing.destroy();
+
+      const datasets = [{
+        label: `Landed unit (${currency})`,
+        data: historyValues,
+        borderColor: '#34d399',
+        borderWidth: 2.5,
+        fill: true,
+        backgroundColor: (context) => {
+          const { ctx, chartArea } = context.chart;
+          return chartArea ? createAreaGradient(ctx, chartArea) : 'rgba(52, 211, 153, 0.12)';
+        },
+        tension: 0.4,
+        pointBackgroundColor: '#020617',
+        pointBorderColor: '#34d399',
+        pointBorderWidth: 2,
+        pointRadius: 3.5,
+        pointHoverRadius: 6,
+      }];
+
+      if (avgValue !== null && avgValue !== undefined) {
+        datasets.push({
+          label: `30d avg (${currency})`,
+          data: historyValues.map(() => avgValue),
+          borderColor: 'rgba(148, 163, 184, 0.6)',
+          borderWidth: 1.5,
+          borderDash: [5, 5],
+          fill: false,
+          pointRadius: 0,
+          pointHoverRadius: 0,
+        });
+      }
+
+      window[`__priceChart_${pid}`] = new Chart(priceCanvas, {
+        type: 'line',
+        data: { labels: historyLabels, datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: reduceMotion ? false : { duration: 900, easing: 'easeOutQuart' },
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { labels: { color: '#cbd5e1', font: { size: 11 } } },
+            tooltip: {
+              ...tooltipTheme,
+              callbacks: {
+                afterBody: (items) => {
+                  const idx = items[0] ? items[0].dataIndex : -1;
+                  const domains = window[`__priceDomains_${pid}`] || historyDomains;
+                  return idx >= 0 && domains[idx] ? `Store: ${domains[idx]}` : '';
+                },
+              },
+            },
+          },
+          scales: {
+            x: { grid: { display: false }, ticks: { color: '#64748b', maxTicksLimit: 6, font: { size: 10 } } },
+            y: { grid: { color: 'rgba(148, 163, 184, 0.08)' }, ticks: { color: '#94a3b8', font: { size: 10 } } },
+          },
+        },
+      });
+      window[`__priceDomains_${pid}`] = historyDomains;
+    }
+
+    const breakdownCanvas = document.getElementById(`breakdown-chart-${pid}`);
+    if (breakdownCanvas && candidates.length > 0) {
+      const existingBar = Chart.getChart(breakdownCanvas);
+      if (existingBar) existingBar.destroy();
+
+      const labels = candidates.map((c) => c.domain);
+      const goods = candidates.map((c) => Math.max(0, Number(c.goods_subtotal) - Number(c.discount_total)));
+      const ship = candidates.map((c) => Number(c.shipping_cost));
+      const taxes = candidates.map((c) => Number(c.estimated_vat) + Number(c.estimated_duty));
+
+      new Chart(breakdownCanvas, {
+        type: 'bar',
+        data: {
+          labels,
+          datasets: [
+            { label: 'Goods (net)', data: goods, backgroundColor: '#34d399', borderRadius: 4 },
+            { label: 'Shipping', data: ship, backgroundColor: '#38bdf8', borderRadius: 4 },
+            { label: 'VAT + Duty', data: taxes, backgroundColor: '#fbbf24', borderRadius: 4 },
+          ],
+        },
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: reduceMotion ? false : { duration: 850, easing: 'easeOutQuart' },
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { labels: { color: '#cbd5e1', font: { size: 11 } } },
+            tooltip: tooltipTheme,
+          },
+          scales: {
+            x: { stacked: true, grid: { color: 'rgba(148, 163, 184, 0.08)' }, ticks: { color: '#94a3b8', font: { size: 10 } } },
+            y: { stacked: true, grid: { display: false }, ticks: { color: '#cbd5e1', font: { size: 10 } } },
+          },
+        },
+      });
+    }
+  })();
+
+  function switchDetailTab(id, tab) {
+    ['charts', 'offers', 'dossier'].forEach((name) => {
+      const pane = document.getElementById(`tab-${name}-${id}`);
+      const btn = document.querySelector(`[data-detail-tab="${name}-${id}"]`);
+      if (pane) pane.classList.toggle('active', name === tab);
+      if (btn) {
+        const active = name === tab;
+        btn.classList.toggle('border-emerald-400', active);
+        btn.classList.toggle('text-emerald-300', active);
+        btn.classList.toggle('border-transparent', !active);
+        btn.classList.toggle('text-slate-400', !active);
+      }
+    });
+  }
+
+  async function updateHistoryRange(id, days) {
+    document.querySelectorAll(`[data-range-btn="${id}"]`).forEach((b) => {
+      const active = Number(b.dataset.days) === days;
+      b.classList.toggle('bg-emerald-400', active);
+      b.classList.toggle('text-slate-950', active);
+      b.classList.toggle('font-semibold', active);
+      b.classList.toggle('text-slate-400', !active);
+    });
+    const chart = window[`__priceChart_${id}`];
+    if (!chart) {
+      htmx.ajax('GET', `/partials/products/${id}/detail?days=${days}`, { target: '#detail-panel', swap: 'innerHTML' });
+      return;
+    }
+    try {
+      const resp = await fetch(`/api/products/${id}/history?days=${days}`, { headers: authHeaders(false) });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      const points = data.points || [];
+      chart.data.labels = points.map((p) => p.recorded_at.slice(0, 16).replace('T', ' '));
+      chart.data.datasets[0].data = points.map((p) => Number(p.effective_unit_cost));
+      if (chart.data.datasets[1]) {
+        const avg = data.avg !== null ? Number(data.avg) : null;
+        chart.data.datasets[1].data = avg !== null ? points.map(() => avg) : [];
+      }
+      window[`__priceDomains_${id}`] = points.map((p) => p.domain);
+      chart.update();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
   async function addManualOffer(e, id) {
     e.preventDefault();
     const f = e.target;
@@ -250,6 +619,51 @@
     return false;
   }
 
+  async function deleteOffer(productId, offerId) {
+    try {
+      await deleteItem(`/api/products/${productId}/offers/${offerId}`);
+      htmx.ajax('GET', `/partials/products/${productId}/detail`, { target: '#detail-panel', swap: 'innerHTML' });
+      htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
+      showToast('Offer removed.');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  async function addCoupon(e, id) {
+    e.preventDefault();
+    const f = e.target;
+    const payload = {
+      product_id: id,
+      domain: f.domain.value.trim(),
+      code: f.code.value.trim(),
+      discount_type: f.discount_type.value,
+      discount_value: f.discount_value.value || '0',
+      stackable: f.stackable.checked,
+    };
+    try {
+      await postJson(`/api/products/${id}/coupons`, payload);
+      f.reset();
+      htmx.ajax('GET', `/partials/products/${id}/detail`, { target: '#detail-panel', swap: 'innerHTML' });
+      htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
+      showToast('Coupon added.');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+    return false;
+  }
+
+  async function deleteCoupon(productId, couponId) {
+    try {
+      await deleteItem(`/api/coupons/${couponId}`);
+      htmx.ajax('GET', `/partials/products/${productId}/detail`, { target: '#detail-panel', swap: 'innerHTML' });
+      htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
+      showToast('Coupon removed.');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
   async function rebuildDossier(id) {
     try {
       showToast('Building dossier from datasheets and reviews...');
@@ -266,11 +680,8 @@
     const q = e.target.q.value.trim();
     const out = document.getElementById(`ask-output-${id}`);
     out.textContent = 'Searching index...';
-    const headers = {};
-    const apiKey = localStorage.getItem('pa_api_key');
-    if (apiKey) headers['X-API-Key'] = apiKey;
     try {
-      const resp = await fetch(`/api/products/${id}/ask?q=${encodeURIComponent(q)}`, { headers });
+      const resp = await fetch(`/api/products/${id}/ask?q=${encodeURIComponent(q)}`, { headers: authHeaders(false) });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
       out.textContent = data.answer;

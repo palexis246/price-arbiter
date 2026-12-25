@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -32,6 +33,7 @@ from models import (
     ManualOfferPriceRequest,
     ManualOfferRequest,
     Offer,
+    OptimizationCandidate,
     OptimizationResult,
     PreferencesUpdateRequest,
     PriceSnapshot,
@@ -41,6 +43,7 @@ from models import (
     StoreKnowledge,
     StoreRuleUpdateRequest,
     UserPreferences,
+    ensure_utc,
     quantize_money,
     utcnow,
 )
@@ -63,6 +66,8 @@ class AppServices:
     finder: GlobalFinder
     dossier_builder: DossierBuilder
     scraper: OfferScraper
+    refresh_locks: dict[int, asyncio.Lock] = field(default_factory=dict)
+    active_refreshes: set[int] = field(default_factory=set)
 
 
 def build_services(settings: Settings, engine: Engine | None = None) -> AppServices:
@@ -197,18 +202,24 @@ def _product_summary_item(
     product_offers = session.exec(select(Offer).where(Offer.product_id == product.id)).all()
     offers_count = len(product_offers)
     failed_count = sum(1 for o in product_offers if o.last_error)
+    blocked_count = sum(1 for o in product_offers if o.last_error == "bot_challenge_blocked")
     priced_count = sum(
         1 for o in product_offers if (o.converted_unit_price > ZERO or o.unit_price > ZERO)
     )
     is_pending = product.last_scraped_at is None
+    is_refreshing = product.id in services.active_refreshes
+    sparkline = [float(s.effective_unit_cost) for s in snapshots[-14:]]
 
     best = opt.best_for_target_qty
     savings_vs_avg = None
     discount_pct = None
+    is_historical_low = False
     if best and stats.avg_30d and stats.avg_30d > ZERO:
         diff = quantize_money(stats.avg_30d - best.effective_unit_cost)
         savings_vs_avg = format(diff, "f")
         discount_pct = format(quantize_money((diff / stats.avg_30d) * Decimal("100")), "f")
+    if best and stats.historical_low is not None and best.effective_unit_cost <= stats.historical_low:
+        is_historical_low = True
 
     return {
         "id": product.id,
@@ -222,7 +233,11 @@ def _product_summary_item(
         "offers_count": offers_count,
         "priced_count": priced_count,
         "failed_count": failed_count,
+        "blocked_count": blocked_count,
         "is_pending": is_pending,
+        "is_refreshing": is_refreshing,
+        "is_historical_low": is_historical_low,
+        "sparkline": sparkline,
         "best_offer": best.model_dump(mode="json") if best else None,
         "best_unit_deal": opt.best_unit_deal.model_dump(mode="json") if opt.best_unit_deal else None,
         "excluded_count": len(opt.excluded_offers),
@@ -236,109 +251,159 @@ def _product_summary_item(
     }
 
 
+def _record_snapshot_if_changed(
+    session: Session,
+    product_id: int,
+    best: OptimizationCandidate,
+) -> PriceSnapshot | None:
+    latest = session.exec(
+        select(PriceSnapshot)
+        .where(PriceSnapshot.product_id == product_id)
+        .order_by(PriceSnapshot.recorded_at.desc())
+    ).first()
+    now = utcnow()
+    if (
+        latest is not None
+        and latest.domain == best.domain
+        and latest.total_cost == best.total_cost
+        and (now - ensure_utc(latest.recorded_at)) < timedelta(minutes=10)
+    ):
+        return None
+
+    snap = PriceSnapshot(
+        product_id=product_id,
+        offer_id=best.offer_id,
+        domain=best.domain,
+        unit_price=best.unit_price,
+        shipping_cost=best.shipping_cost,
+        estimated_taxes=quantize_money(best.estimated_vat + best.estimated_duty),
+        discount_total=best.discount_total,
+        total_cost=best.total_cost,
+        effective_unit_cost=best.effective_unit_cost,
+        quantity=best.quantity,
+        applied_coupons=best.applied_coupons,
+        currency=best.currency,
+        recorded_at=now,
+    )
+    session.add(snap)
+    return snap
+
+
 async def refresh_product_pipeline(
     services: AppServices,
     product_id: int,
     *,
     run_discovery: bool = False,
 ) -> dict[str, Any]:
-    with Session(services.engine) as session:
-        product = session.get(Product, product_id)
-        if product is None or not product.active:
-            return {"status": "missing", "product_id": product_id}
-        prefs = get_or_create_preferences(session, services.settings)
-        postal_code = product.postal_code_override or prefs.postal_code
-        country_code = product.country_code_override or prefs.country_code
-        target_currency = (product.currency or prefs.target_currency or services.settings.default_currency).upper()
+    lock = services.refresh_locks.setdefault(product_id, asyncio.Lock())
+    if lock.locked():
+        return {"status": "already_running", "product_id": product_id}
 
-        if run_discovery:
-            await services.finder.discover_offers(session, product, prefs)
+    async with lock:
+        services.active_refreshes.add(product_id)
+        try:
+            with Session(services.engine) as session:
+                product = session.get(Product, product_id)
+                if product is None or not product.active:
+                    return {"status": "missing", "product_id": product_id}
+                prefs = get_or_create_preferences(session, services.settings)
+                postal_code = product.postal_code_override or prefs.postal_code
+                country_code = product.country_code_override or prefs.country_code
+                target_currency = (
+                    product.currency or prefs.target_currency or services.settings.default_currency
+                ).upper()
 
-        offers = session.exec(select(Offer).where(Offer.product_id == product_id)).all()
-        for offer in offers:
-            if offer.extraction_method == "manual_entry":
-                continue
-            await services.scraper.scrape_offer(
-                offer,
-                session=session,
-                postal_code=postal_code,
-                country_code=country_code,
-                target_currency=target_currency,
-            )
+                if run_discovery:
+                    await services.finder.discover_offers(session, product, prefs)
 
-        product.last_scraped_at = utcnow()
-        product.updated_at = utcnow()
-        session.add(product)
-        session.commit()
+                offers = session.exec(select(Offer).where(Offer.product_id == product_id)).all()
+                offer_ids = [
+                    o.id for o in offers if o.id is not None and o.extraction_method != "manual_entry"
+                ]
+                total_offers = len(offers)
 
-        opt = _compute_product_optimization(session, product, prefs, services)
-        alert_eval = None
-        notified = False
-        if opt.best_for_target_qty is not None:
-            best = opt.best_for_target_qty
-            prior_snapshots = session.exec(
-                select(PriceSnapshot).where(PriceSnapshot.product_id == product_id)
-            ).all()
-            last_alert = session.exec(
-                select(AlertLog)
-                .where(AlertLog.product_id == product_id, AlertLog.domain == best.domain)
-                .order_by(AlertLog.created_at.desc())
-            ).first()
+            # Run network/browser scrapes concurrently with per-task sessions.
+            async def _scrape_one(oid: int) -> None:
+                with Session(services.engine) as task_session:
+                    row = task_session.get(Offer, oid)
+                    if row is not None:
+                        await services.scraper.scrape_offer(
+                            row,
+                            session=task_session,
+                            postal_code=postal_code,
+                            country_code=country_code,
+                            target_currency=target_currency,
+                        )
 
-            alert_eval = evaluate_alert(
-                best,
-                prior_snapshots,
-                services.settings,
-                last_alert=last_alert,
-            )
+            if offer_ids:
+                await asyncio.gather(*(_scrape_one(oid) for oid in offer_ids))
 
-            snap = PriceSnapshot(
-                product_id=product_id,
-                offer_id=best.offer_id,
-                domain=best.domain,
-                unit_price=best.unit_price,
-                shipping_cost=best.shipping_cost,
-                estimated_taxes=quantize_money(best.estimated_vat + best.estimated_duty),
-                discount_total=best.discount_total,
-                total_cost=best.total_cost,
-                effective_unit_cost=best.effective_unit_cost,
-                quantity=best.quantity,
-                applied_coupons=best.applied_coupons,
-                currency=best.currency,
-            )
-            session.add(snap)
+            with Session(services.engine) as session:
+                product = session.get(Product, product_id)
+                if product is None or not product.active:
+                    return {"status": "missing", "product_id": product_id}
+                prefs = get_or_create_preferences(session, services.settings)
+                product.last_scraped_at = utcnow()
+                product.updated_at = utcnow()
+                session.add(product)
+                session.commit()
 
-            if alert_eval.should_alert:
-                notified = await send_telegram_alert(
-                    alert_eval,
-                    product.name,
-                    services.settings,
-                    applied_coupons=best.applied_coupons,
-                )
-                session.add(
-                    AlertLog(
-                        product_id=product_id,
-                        domain=best.domain,
-                        offer_url=best.url,
-                        triggered_price=alert_eval.triggered_price,
-                        baseline_avg_30d=alert_eval.baseline_avg_30d,
-                        historical_low=alert_eval.historical_low,
-                        discount_percent=alert_eval.discount_percent,
-                        savings_amount=alert_eval.savings_amount,
-                        reason=alert_eval.reason,
-                        notified_telegram=notified,
+                opt = _compute_product_optimization(session, product, prefs, services)
+                alert_eval = None
+                notified = False
+                if opt.best_for_target_qty is not None:
+                    best = opt.best_for_target_qty
+                    prior_snapshots = session.exec(
+                        select(PriceSnapshot).where(PriceSnapshot.product_id == product_id)
+                    ).all()
+                    last_alert = session.exec(
+                        select(AlertLog)
+                        .where(AlertLog.product_id == product_id, AlertLog.domain == best.domain)
+                        .order_by(AlertLog.created_at.desc())
+                    ).first()
+
+                    alert_eval = evaluate_alert(
+                        best,
+                        prior_snapshots,
+                        services.settings,
+                        last_alert=last_alert,
                     )
-                )
-            session.commit()
 
-        return {
-            "status": "completed",
-            "product_id": product_id,
-            "offers_checked": len(offers),
-            "best_offer": opt.best_for_target_qty.model_dump(mode="json") if opt.best_for_target_qty else None,
-            "alert": alert_eval.model_dump(mode="json") if alert_eval else None,
-            "notified_telegram": notified,
-        }
+                    _record_snapshot_if_changed(session, product_id, best)
+
+                    if alert_eval.should_alert:
+                        notified = await send_telegram_alert(
+                            alert_eval,
+                            product.name,
+                            services.settings,
+                            applied_coupons=best.applied_coupons,
+                        )
+                        session.add(
+                            AlertLog(
+                                product_id=product_id,
+                                domain=best.domain,
+                                offer_url=best.url,
+                                triggered_price=alert_eval.triggered_price,
+                                baseline_avg_30d=alert_eval.baseline_avg_30d,
+                                historical_low=alert_eval.historical_low,
+                                discount_percent=alert_eval.discount_percent,
+                                savings_amount=alert_eval.savings_amount,
+                                reason=alert_eval.reason,
+                                notified_telegram=notified,
+                            )
+                        )
+                    session.commit()
+
+                return {
+                    "status": "completed",
+                    "product_id": product_id,
+                    "offers_checked": total_offers,
+                    "best_offer": opt.best_for_target_qty.model_dump(mode="json") if opt.best_for_target_qty else None,
+                    "alert": alert_eval.model_dump(mode="json") if alert_eval else None,
+                    "notified_telegram": notified,
+                }
+        finally:
+            services.active_refreshes.discard(product_id)
 
 
 async def _scheduled_scrape_all(services: AppServices) -> None:
@@ -395,6 +460,8 @@ def create_app(
                 id="scrape_all_products",
                 replace_existing=True,
                 max_instances=1,
+                coalesce=True,
+                misfire_grace_time=300,
             )
             scheduler.add_job(
                 _scheduled_discovery_all,
@@ -404,6 +471,8 @@ def create_app(
                 id="discover_all_products",
                 replace_existing=True,
                 max_instances=1,
+                coalesce=True,
+                misfire_grace_time=300,
             )
             scheduler.start()
             app.state.scheduler = scheduler
@@ -475,6 +544,7 @@ def create_app(
     async def partial_product_detail(
         request: Request,
         product_id: int,
+        days: int = Query(default=30, ge=1, le=365),
         session: Session = Depends(get_session),
         svc: AppServices = Depends(get_services),
     ) -> HTMLResponse:
@@ -483,23 +553,73 @@ def create_app(
             raise HTTPException(status_code=404, detail="Product not found")
         prefs = get_or_create_preferences(session, svc.settings)
         opt = _compute_product_optimization(session, product, prefs, svc)
-        cutoff = utcnow() - timedelta(days=30)
-        snapshots = session.exec(
+        all_snapshots = session.exec(
             select(PriceSnapshot)
-            .where(PriceSnapshot.product_id == product_id, PriceSnapshot.recorded_at >= cutoff)
+            .where(PriceSnapshot.product_id == product_id)
             .order_by(PriceSnapshot.recorded_at.asc())
         ).all()
+        stats = compute_price_stats(all_snapshots, window_days=30)
+        cutoff = utcnow() - timedelta(days=days)
+        snapshots = [s for s in all_snapshots if ensure_utc(s.recorded_at) >= cutoff]
         dossier = session.exec(select(ProductDossier).where(ProductDossier.product_id == product_id)).first()
+        coupons = session.exec(
+            select(Coupon)
+            .where((Coupon.product_id == product_id) | (Coupon.product_id == None))  # noqa: E711
+            .order_by(Coupon.created_at.desc())
+        ).all()
+        product_offers = session.exec(select(Offer).where(Offer.product_id == product_id)).all()
+        priced_count = sum(
+            1 for o in product_offers if (o.converted_unit_price > ZERO or o.unit_price > ZERO)
+        )
+        blocked_count = sum(1 for o in product_offers if o.last_error == "bot_challenge_blocked")
+
+        opt_dict = opt.model_dump(mode="json")
+        target_candidates = [c for c in opt_dict["candidates"] if c["quantity"] == product.target_qty]
+        best_target = opt.best_for_target_qty
+        best_unit = opt.best_unit_deal
+        multi_unit_tip = None
+        if (
+            best_target is not None
+            and best_unit is not None
+            and best_unit.quantity > product.target_qty
+            and best_unit.effective_unit_cost < best_target.effective_unit_cost
+        ):
+            multi_unit_tip = best_unit.model_dump(mode="json")
+
+        savings_vs_avg = None
+        discount_pct = None
+        if best_target and stats.avg_30d and stats.avg_30d > ZERO:
+            diff = quantize_money(stats.avg_30d - best_target.effective_unit_cost)
+            savings_vs_avg = format(diff, "f")
+            discount_pct = format(quantize_money((diff / stats.avg_30d) * Decimal("100")), "f")
+
         history_labels = [s.recorded_at.strftime("%Y-%m-%d %H:%M") for s in snapshots]
         history_values = [float(s.effective_unit_cost) for s in snapshots]
+        history_domains = [s.domain for s in snapshots]
+
         return templates.TemplateResponse(
             request=request,
             name="partials/product_detail.html",
             context={
                 "product": product,
-                "optimization": opt.model_dump(mode="json"),
+                "optimization": opt_dict,
+                "target_candidates": target_candidates,
+                "multi_unit_tip": multi_unit_tip,
+                "coupons": coupons,
                 "history_labels": history_labels,
                 "history_values": history_values,
+                "history_domains": history_domains,
+                "days": days,
+                "avg_line_value": float(stats.avg_30d) if stats.avg_30d is not None else None,
+                "stats": {
+                    "avg_30d": format(stats.avg_30d, "f") if stats.avg_30d is not None else None,
+                    "historical_low": format(stats.historical_low, "f") if stats.historical_low is not None else None,
+                    "savings_vs_avg_30d": savings_vs_avg,
+                    "discount_vs_avg_30d_pct": discount_pct,
+                    "priced_count": priced_count,
+                    "total_offers": len(product_offers),
+                    "blocked_count": blocked_count,
+                },
                 "dossier": dossier,
             },
         )
@@ -727,6 +847,9 @@ def create_app(
         session.refresh(offer)
 
         opt = _compute_product_optimization(session, product, prefs, svc)
+        if opt.best_for_target_qty is not None:
+            if _record_snapshot_if_changed(session, product_id, opt.best_for_target_qty) is not None:
+                session.commit()
         return {
             "id": offer.id,
             "domain": offer.domain,
@@ -888,6 +1011,37 @@ def create_app(
         session.commit()
         session.refresh(coupon)
         return {"id": coupon.id, "domain": coupon.domain, "code": coupon.code}
+
+    @app.delete("/api/products/{product_id}/offers/{offer_id}", dependencies=[Depends(verify_api_key)])
+    async def api_delete_offer(
+        product_id: int,
+        offer_id: int,
+        session: Session = Depends(get_session),
+    ) -> dict[str, Any]:
+        offer = session.exec(
+            select(Offer).where(Offer.id == offer_id, Offer.product_id == product_id)
+        ).first()
+        if offer is None:
+            raise HTTPException(status_code=404, detail="Offer not found")
+        # Preserve historical price snapshots by detaching the deleted offer FK.
+        for snap in session.exec(select(PriceSnapshot).where(PriceSnapshot.offer_id == offer_id)).all():
+            snap.offer_id = None
+            session.add(snap)
+        session.delete(offer)
+        session.commit()
+        return {"deleted": True, "offer_id": offer_id}
+
+    @app.delete("/api/coupons/{coupon_id}", dependencies=[Depends(verify_api_key)])
+    async def api_delete_coupon(
+        coupon_id: int,
+        session: Session = Depends(get_session),
+    ) -> dict[str, Any]:
+        coupon = session.get(Coupon, coupon_id)
+        if coupon is None:
+            raise HTTPException(status_code=404, detail="Coupon not found")
+        session.delete(coupon)
+        session.commit()
+        return {"deleted": True, "coupon_id": coupon_id}
 
     @app.get("/api/stores", dependencies=[Depends(verify_api_key)])
     async def api_list_stores(session: Session = Depends(get_session)) -> list[dict[str, Any]]:

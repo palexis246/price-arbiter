@@ -38,11 +38,13 @@ flowchart LR
 ## Design Trade-offs
 
 - **Neuro-symbolic split instead of letting an LLM do checkout math.** Models handle noisy unstructured inputs (entity matching, messy HTML fallback, datasheet synthesis). Currency conversion, VAT/duty estimates, coupon stacking, free-shipping thresholds (pre- vs. post-discount), multi-unit break-evens, and 30-day alert rules all run in deterministic Python with `Decimal`.
-- **Custom `DecimalString` column type on SQLite.** SQLite has no true fixed-point numeric type; storing money as `TEXT` avoids binary float rounding drift while keeping deployment down to a single file with WAL mode and `busy_timeout`.
+- **Custom `DecimalString` column type on SQLite.** SQLite has no true fixed-point numeric type; storing money as `TEXT` avoids binary float rounding drift while keeping deployment down to a single file with WAL mode, `busy_timeout=30000`, `temp_store=MEMORY`, and a single Uvicorn worker (`--workers 1`) to avoid multi-process write collisions.
 - **SQLite FTS5 instead of a vector database.** For per-product technical dossiers (a handful of PDFs and reviews), BM25 keyword search over `unicode61` with query sanitization runs in-process with zero extra containers or embedding costs.
 - **Browserless via CDP (`connect_over_cdp`).** Connecting over the Chrome DevTools Protocol decouples the Python `playwright` package version from the Chromium image tag and keeps the `core-engine` image small without bundled browser binaries.
-- **Two-tier rate limiter that avoids slot starvation.** Per-domain polite delay and `429`/`403` exponential backoff happen *before* acquiring the global concurrency semaphore, so a slow domain never blocks browser slots for other stores.
-- **Strict daily token cap.** Static system prompts stay identical across calls for prompt caching, and every request logs token usage to `DailyTokenUsage`. Once `DAILY_TOKEN_BUDGET` is hit, LLM calls stop cleanly while deterministic discovery, scraping (JSON-LD/meta), optimization, and alerting keep running.
+- **Concurrent scraping with isolated sessions & per-product locks.** Offer scrapes run concurrently via `asyncio.gather`, each with its own short-lived SQLModel `Session`, while `AntiBanRateLimiter` performs per-domain polite delay and `429`/`403` backoff *before* acquiring the global concurrency semaphore. Per-product `asyncio.Lock` guards prevent duplicate manual refreshes or overlapping APScheduler runs (`coalesce=True`).
+- **Non-blocking dossier parsing.** PDF text extraction (`pypdf`) and article extraction (`trafilatura`) run in worker threads via `asyncio.to_thread` so the FastAPI event loop stays responsive.
+- **Strict daily token cap.** Static system prompts stay identical across calls for prompt caching, and every request logs token usage to `DailyTokenUsage`. Once `DAILY_TOKEN_BUDGET` is hit (`0` means unlimited), LLM calls stop cleanly while deterministic discovery, scraping (JSON-LD/meta/DOM), optimization, and alerting keep running.
+- **Minimal, animated dark-mode dashboard.** A single hero quick-track bar keeps the canvas uncluttered, with delivery/store settings tucked into a slide-over drawer. Cards show inline animated SVG sparklines, and the detail view uses Chart.js 4 gradient area charts (with `7D` / `30D` / `90D` / `ALL` range switching) plus stacked horizontal store cost breakdown bars, respecting `prefers-reduced-motion`.
 
 ## Stack
 
@@ -105,9 +107,11 @@ See [`.env.example`](.env.example) for the full list. Key options:
 - `POST /api/products/{id}/refresh?discover=false`: re-scrape offers, snapshot price, evaluate alert.
 - `GET /api/products/{id}/offers`: full optimization output including excluded offers and reasons.
 - `POST /api/products/{id}/offers`: add a direct store URL and scrape it automatically.
-- `POST /api/products/{id}/offers/manual`: save a user-observed price/shipping/currency (preserved across refreshes and processed through FX, VAT/duty, and coupon math).
+- `POST /api/products/{id}/offers/manual`: save a user-observed price/shipping/currency (preserved across refreshes, recorded in price history immediately, and processed through FX, VAT/duty, and coupon math).
+- `DELETE /api/products/{id}/offers/{offer_id}`: remove a single offer from a tracked product.
 - `GET /api/products/{id}/history?days=30`: time series of landed prices and averages.
 - `POST /api/products/{id}/coupons`: attach a store or product coupon rule.
+- `DELETE /api/coupons/{coupon_id}`: remove a saved coupon rule.
 - `GET /api/products/{id}/dossier` / `POST /api/products/{id}/dossier/rebuild`: technical summary from PDFs and reviews.
 - `GET /api/products/{id}/ask?q=...`: FTS5 search with optional grounded synthesis.
 - `GET /api/stores` / `POST /api/stores/{domain}/rules`: per-merchant checkout policy memory.

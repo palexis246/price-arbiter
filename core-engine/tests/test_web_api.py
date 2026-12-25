@@ -225,6 +225,109 @@ async def test_manual_offer_price_endpoint_and_preservation(app_instance):
         assert ref.status_code == 200
         assert ref.json()["best_offer"]["total_cost"] == "11.99"
 
+        # Manual entry immediately creates a PriceSnapshot and deduplicates identical repeats within 10 min
+        hist = await client.get(f"/api/products/{pid}/history")
+        assert hist.status_code == 200
+        assert len(hist.json()["points"]) == 1
+        assert hist.json()["points"][0]["domain"] == "games-island.eu"
+        assert hist.json()["points"][0]["total_cost"] == "11.99"
+
+        # Repeating identical manual offer does not duplicate snapshot
+        eu_repeat = await client.post(
+            f"/api/products/{pid}/offers/manual",
+            json={
+                "url": "https://games-island.eu/deck-box",
+                "unit_price": "11.99",
+                "shipping_cost": "0.00",
+                "currency": "EUR",
+            },
+        )
+        assert eu_repeat.status_code == 201
+        hist2 = await client.get(f"/api/products/{pid}/history")
+        assert len(hist2.json()["points"]) == 1
+
+        # Detail partial renders KPI cards, tabs, Chart.js canvases, and coupons
+        dash = await client.get("/")
+        assert dash.status_code == 200
+        assert "settings-drawer" in dash.text
+        assert "track-options" in dash.text
+
+        detail = await client.get(f"/partials/products/{pid}/detail", params={"days": 90})
+        assert detail.status_code == 200
+        assert f"price-chart-{pid}" in detail.text
+        assert f"breakdown-chart-{pid}" in detail.text
+        assert "Offers &amp; Coupons" in detail.text
+        assert "11.99" in detail.text
+
+        # Delete offer & coupon endpoints (+ 404 checks)
+        offer_id = eu_resp.json()["id"]
+        assert (await client.delete(f"/api/products/{pid}/offers/99999")).status_code == 404
+        del_off = await client.delete(f"/api/products/{pid}/offers/{offer_id}")
+        assert del_off.status_code == 200
+        assert del_off.json()["deleted"] is True
+
+        cp = await client.post(
+            f"/api/products/{pid}/coupons",
+            json={"domain": "shop.co.uk", "code": "DROP5", "discount_type": "fixed", "discount_value": "5.00"},
+        )
+        assert cp.status_code == 201
+        cid = cp.json()["id"]
+        assert (await client.delete("/api/coupons/99999")).status_code == 404
+        del_cp = await client.delete(f"/api/coupons/{cid}")
+        assert del_cp.status_code == 200
+        assert del_cp.json()["deleted"] is True
+
+
+async def test_refresh_lock_and_concurrent_scraping(app_instance, db_engine):
+    import asyncio
+    from main import refresh_product_pipeline
+
+    services = app_instance.state.services
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_instance),
+        base_url="http://testserver",
+    ) as client:
+        tp = await client.post(
+            "/api/products/track",
+            json={"name": "Concurrent Item", "target_qty": 1, "auto_discover": False},
+        )
+        assert tp.status_code == 201
+        pid = tp.json()["id"]
+
+    with Session(db_engine) as sess:
+        sess.add(Offer(product_id=pid, url="https://a.example/item", domain="a.example", currency="EUR"))
+        sess.add(Offer(product_id=pid, url="https://b.example/item", domain="b.example", currency="EUR"))
+        sess.commit()
+
+    # Verify already_running guard when lock is held
+    lock = services.refresh_locks.setdefault(pid, asyncio.Lock())
+    async with lock:
+        locked_res = await refresh_product_pipeline(services, pid)
+        assert locked_res["status"] == "already_running"
+
+    # Verify concurrent scrape uses isolated sessions and updates all offers
+    async def _fake_scrape(offer, *, session, postal_code, country_code, target_currency, html_override=None):
+        await asyncio.sleep(0.02)
+        offer.unit_price = Decimal("25.00") if offer.domain == "a.example" else Decimal("19.50")
+        offer.converted_unit_price = offer.unit_price
+        offer.extraction_method = "json_ld"
+        session.add(offer)
+        session.commit()
+        session.refresh(offer)
+        return offer
+
+    orig_scrape = services.scraper.scrape_offer
+    services.scraper.scrape_offer = _fake_scrape
+    try:
+        res = await refresh_product_pipeline(services, pid)
+    finally:
+        services.scraper.scrape_offer = orig_scrape
+
+    assert res["status"] == "completed"
+    assert res["offers_checked"] == 2
+    assert res["best_offer"]["domain"] == "b.example"
+    assert res["best_offer"]["total_cost"] == "19.50"
+
 
 async def test_optional_api_key_guard():
     cfg = Settings(api_key="top-secret-key", database_path=":memory:", enable_scheduler=False)

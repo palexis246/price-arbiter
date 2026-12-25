@@ -83,6 +83,8 @@ Set the base URL of your self-hosted backend in your local environment (default 
   }
   ```
 - **Add a coupon for a tracked product:** `POST /api/products/{id}/coupons`
+- **Delete a single offer from a product:** `DELETE /api/products/{id}/offers/{offer_id}`
+- **Delete a coupon rule:** `DELETE /api/coupons/{coupon_id}`
 - **Check daily token budget usage:** `GET /api/usage`
 
 ## Response Formatting Guidance
