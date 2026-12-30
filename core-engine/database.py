@@ -37,6 +37,7 @@ SQLITE_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("offers", "etag", "VARCHAR(128)"),
     ("offers", "last_modified_header", "VARCHAR(120)"),
     ("offers", "needs_browser", "BOOLEAN NOT NULL DEFAULT 0"),
+    ("offers", "shipping_destination_supported", "BOOLEAN"),
 )
 
 SQLITE_INDEXES: tuple[str, ...] = (
@@ -137,10 +138,33 @@ def ensure_schema_migrations(engine: Engine) -> list[str]:
                 added.append(f"{table_name}.{col_name}")
                 if table_name == "offers" and col_name == "vat_included":
                     # Legacy rows: positive estimated VAT meant VAT was not prepaid; zero VAT meant included or intra-EU.
-                    conn.execute(text("UPDATE offers SET vat_included = CASE WHEN estimated_vat > 0 THEN 0 ELSE 1 END WHERE vat_included IS NULL"))
+                    conn.execute(text("UPDATE offers SET vat_included = CASE WHEN CAST(estimated_vat AS REAL) > 0 THEN 0 ELSE 1 END WHERE vat_included IS NULL"))
+        repaired = repair_legacy_vat_flags(conn) if table_columns.get("offers") else 0
     if added:
         logger.info("Applied SQLite schema migrations: %s", ", ".join(added))
+    if repaired:
+        logger.info("Repaired legacy vat_included flags on %d offers", repaired)
     return added
+
+
+_EU_COUNTRY_SQL = "('EU','AT','BE','BG','HR','CY','CZ','DK','EE','FI','FR','DE','GR','HU','IE','IT','LV','LT','LU','MT','NL','PL','PT','RO','SK','SI','ES','SE')"
+
+
+def repair_legacy_vat_flags(conn: Any) -> int:
+    """Repair legacy vat_included flags set incorrectly by SQLite TEXT-vs-number comparison.
+
+    Only touches rows where VAT was effectively zero and origin is unknown or EU/EEA.
+    Non-EU rows and rows with explicit import VAT estimates are left unchanged.
+    """
+    result = conn.execute(
+        text(
+            "UPDATE offers SET vat_included = 1 "
+            "WHERE vat_included = 0 "
+            "AND UPPER(TRIM(COALESCE(ships_from_country, ''))) IN ('', " + _EU_COUNTRY_SQL[1:-1] + ") "
+            "AND CAST(COALESCE(estimated_vat, '0') AS REAL) <= 0"
+        )
+    )
+    return int(result.rowcount or 0)
 
 
 def init_db(engine: Engine) -> None:

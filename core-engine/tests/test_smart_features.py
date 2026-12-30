@@ -537,3 +537,63 @@ def test_dossier_pii_stripping_and_tdm_meta_optout():
     assert "john.doe@mail.example" not in clean and "@techguru99" not in clean and "100W USB-C" in clean
     assert html_allows_text_mining(b'<html><head><meta name="robots" content="index, noai"></head></html>') is False
     assert html_allows_text_mining(b"<html><head><title>Spec review</title></head><body>Fine</body></html>") is True
+
+
+def test_legacy_vat_flag_repair_only_eu_or_unknown_origin_rows():
+    from database import repair_legacy_vat_flags
+    engine = create_sqlite_engine(":memory:")
+    init_db(engine)
+    with Session(engine) as sess:
+        prod = Product(name="VAT Legacy")
+        sess.add(prod)
+        sess.commit()
+        sess.refresh(prod)
+        sess.add_all([
+            Offer(product_id=prod.id, url="https://eu.example/p", domain="eu.example", vat_included=False, estimated_vat=Decimal("0.00"), ships_from_country="EU"),
+            Offer(product_id=prod.id, url="https://unknown.example/p", domain="unknown.example", vat_included=False, estimated_vat=Decimal("0.00"), ships_from_country=None),
+            Offer(product_id=prod.id, url="https://us.example/p", domain="us.example", vat_included=False, estimated_vat=Decimal("0.00"), ships_from_country="US"),
+        ])
+        sess.commit()
+    with engine.begin() as conn:
+        repaired = repair_legacy_vat_flags(conn)
+        assert repaired == 2
+    with Session(engine) as sess:
+        rows = {o.domain: o.vat_included for o in sess.exec(select(Offer)).all()}
+        assert rows["eu.example"] is True
+        assert rows["unknown.example"] is True
+        assert rows["us.example"] is False
+
+
+async def test_shopify_shipping_countries_detect_unsupported_destination():
+    from scrapers.anti_ban import AntiBanRateLimiter
+    from scrapers.base_scraper import OfferScraper
+    from engine.currency import CurrencyService
+
+    assert OfferScraper._extract_ships_to_countries({"ships_to_countries": ["nl", "DE", "bad", "IT"]}) == ["DE", "IT", "NL"]
+    assert OfferScraper._extract_ships_to_countries({"ships_to_countries": []}) is None
+    assert OfferScraper._extract_ships_to_countries({}) is None
+
+    scraper = OfferScraper(Settings(llm_api_key="", llm_model=""), AntiBanRateLimiter(), CurrencyService("https://invalid.example/fx"))
+
+    async def _fake_countries(domain: str):
+        return ["AT", "BE", "DE", "NL"] if domain == "dragoncard.nl" else None
+
+    scraper._fetch_shopify_shipping_countries = _fake_countries  # type: ignore[method-assign]
+    assert await scraper._destination_shipping_supported("dragoncard.nl", "IT") is False
+    assert await scraper._destination_shipping_supported("dragoncard.nl", "NL") is True
+    assert await scraper._destination_shipping_supported("other.example", "IT") is None
+
+    excluded = Offer(
+        id=1, product_id=1, url="https://dragoncard.nl/p", domain="dragoncard.nl", title="Item",
+        unit_price=Decimal("17.95"), converted_unit_price=Decimal("17.95"), currency="EUR",
+        shipping_known=True, shipping_cost=Decimal("0.00"), shipping_destination_supported=False, in_stock=True,
+    )
+    ok = Offer(
+        id=2, product_id=1, url="https://eu-shop.example/p", domain="eu-shop.example", title="Item",
+        unit_price=Decimal("18.00"), converted_unit_price=Decimal("18.00"), currency="EUR",
+        shipping_known=True, shipping_cost=Decimal("0.00"), shipping_destination_supported=True, in_stock=True,
+    )
+    res = optimize_offers([excluded, ok], [], {}, _prefs(), max_extra_qty=0, dest_country="IT")
+    assert "https://dragoncard.nl/p" in res.excluded_offers
+    assert "shipping_destination_not_supported" in res.excluded_offers["https://dragoncard.nl/p"]
+    assert res.best_for_target_qty.domain == "eu-shop.example"

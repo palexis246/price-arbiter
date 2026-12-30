@@ -93,6 +93,9 @@ def _check_preferences(
     if offer.last_error in {"http_404", "http_410"}:
         reasons.append(offer.last_error)
 
+    if offer.shipping_destination_supported is False:
+        reasons.append("shipping_destination_not_supported")
+
     if offer.variant_flag:
         reasons.append(offer.variant_flag)
 

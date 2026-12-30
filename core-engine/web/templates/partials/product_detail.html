@@ -79,6 +79,7 @@
         <div class="text-xs text-slate-300">
           On <span class="font-mono text-emerald-200">{{ best.domain }}</span>
           {% if best.seller %}<span class="text-slate-500"> &middot; sold by {{ best.seller }}</span>{% endif %}
+          {% if best.is_stale %}<span class="ml-1.5 px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-700/60 text-amber-300 text-[10px] font-mono">Stale &gt;24h - verify</span>{% endif %}
         </div>
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono text-slate-400">
           <span>Item {{ best.goods_subtotal }}</span>
@@ -95,6 +96,9 @@
           <span class="text-emerald-300">-{{ best.discount_total }}{% if best.applied_coupons %} ({{ best.applied_coupons | join(', ') }}){% endif %}</span>
           {% endif %}
         </div>
+        {% if best.is_stale %}
+        <div class="text-[11px] text-amber-300/90">Last verified more than 24h ago (manual entry or blocked store). Confirm the live price on the store page before buying.</div>
+        {% endif %}
         {% if not best.shipping_known or not best.total_cost_complete %}
         <div class="text-[11px] text-amber-300/90">
           {% if not best.shipping_known %}Final checkout total depends on shipping quote for your postal code.{% endif %}

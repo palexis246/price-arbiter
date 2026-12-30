@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
+import time
 from decimal import Decimal
 from typing import Any
 from urllib.parse import urljoin
@@ -11,7 +13,7 @@ import httpx
 from sqlmodel import Session
 
 from config import Settings
-from engine.currency import CurrencyService
+from engine.currency import CurrencyService, normalize_country
 from engine.url_utils import (
     is_comparison_host,
     is_excluded_host,
@@ -148,6 +150,7 @@ class OfferScraper:
         self.robots_policy = RobotsPolicy()
         self._http_client: httpx.AsyncClient | None = None
         self._http_sem = asyncio.Semaphore(max(4, settings.max_concurrent_scrapes * 3))
+        self._shopify_countries_cache: dict[str, tuple[list[str] | None, float]] = {}
         self._pw: Any = None
         self._browser: Any = None
         self._browser_lock = asyncio.Lock()
@@ -181,6 +184,70 @@ class OfferScraper:
                 },
             )
         return self._http_client
+
+    @staticmethod
+    def _extract_ships_to_countries(payload: Any) -> list[str] | None:
+        if not isinstance(payload, dict):
+            return None
+        raw = payload.get("ships_to_countries")
+        if not isinstance(raw, list):
+            return None
+        codes = sorted(
+            {
+                str(c).strip().upper()
+                for c in raw
+                if isinstance(c, str) and len(str(c).strip()) == 2 and str(c).strip().isalpha()
+            }
+        )
+        return codes or None
+
+    async def _fetch_shopify_shipping_countries(self, domain: str) -> list[str] | None:
+        """Read public Shopify /meta.json ships_to_countries (cached per domain)."""
+        now = time.monotonic()
+        cached = self._shopify_countries_cache.get(domain)
+        if cached is not None and (now - cached[1]) < (86_400.0 if cached[0] else 3_600.0):
+            return cached[0]
+        countries: list[str] | None = None
+        meta_url = f"https://{domain}/meta.json"
+        try:
+            allowed, _delay = await self.robots_policy.check(meta_url, enabled=self.settings.respect_robots_txt)
+            if not allowed:
+                self._shopify_countries_cache[domain] = (None, now)
+                return None
+            client = self._get_http_client()
+            cur = await asyncio.to_thread(validate_remote_url, meta_url, resolve_dns=True)
+            for _hop in range(3):
+                async with client.stream("GET", cur, headers={"Accept": "application/json"}) as resp:
+                    if resp.status_code in {301, 302, 303, 307, 308} and resp.headers.get("location"):
+                        cur = urljoin(cur, resp.headers["location"])
+                        cur = await asyncio.to_thread(validate_remote_url, cur, resolve_dns=True)
+                        continue
+                    if resp.status_code != 200:
+                        break
+                    ctype = (resp.headers.get("content-type") or "").lower()
+                    if "json" not in ctype:
+                        break
+                    raw = bytearray()
+                    async for chunk in resp.aiter_bytes():
+                        raw.extend(chunk)
+                        if len(raw) > 512 * 1024:
+                            break
+                    payload = json.loads(bytes(raw).decode("utf-8", errors="replace"))
+                    countries = self._extract_ships_to_countries(payload)
+                    break
+        except (httpx.HTTPError, UnsafeURLError, ValueError, json.JSONDecodeError, UnicodeDecodeError):
+            countries = None
+        self._shopify_countries_cache[domain] = (countries, now)
+        return countries
+
+    async def _destination_shipping_supported(self, domain: str, country_code: str) -> bool | None:
+        dest = normalize_country(country_code)
+        if not dest:
+            return None
+        countries = await self._fetch_shopify_shipping_countries(domain)
+        if not countries:
+            return None
+        return dest in countries
 
     async def _fetch_html_via_http(
         self,
@@ -403,6 +470,7 @@ class OfferScraper:
         product_name: str,
         product_identifier: str | None,
         needs_browser: bool,
+        shipping_destination_supported: bool | None = None,
     ) -> Offer:
         domain = extract_domain(offer.url)
         store_rule = session.get(StoreKnowledge, domain) if session is not None else None
@@ -417,6 +485,8 @@ class OfferScraper:
         offer.shipping_cost = localized["shipping_cost"]
         offer.converted_shipping_cost = localized["converted_shipping_cost"]
         offer.shipping_known = raw.shipping_known
+        if shipping_destination_supported is not None:
+            offer.shipping_destination_supported = shipping_destination_supported
         offer.is_aggregate_offer = raw.is_aggregate_offer
         offer.free_shipping_threshold = raw.free_shipping_threshold
         offer.free_shipping_threshold_currency = raw.currency if raw.free_shipping_threshold is not None else None
@@ -471,6 +541,7 @@ class OfferScraper:
         domain = extract_domain(offer.url)
         store_rule = session.get(StoreKnowledge, domain) if session is not None else None
         now = utcnow()
+        shipping_destination_supported: bool | None = None
 
         try:
             if html_override is None:
@@ -502,6 +573,8 @@ class OfferScraper:
                         session.commit()
                         return offer
 
+                shipping_destination_supported = await self._destination_shipping_supported(domain, country_code)
+
             else:
                 crawl_delay = None
 
@@ -516,6 +589,8 @@ class OfferScraper:
                 has_cached_price = (offer.converted_unit_price or ZERO) > ZERO or (offer.unit_price or ZERO) > ZERO
                 if http_status == 304 and has_cached_price:
                     offer.last_error = None
+                    if shipping_destination_supported is not None:
+                        offer.shipping_destination_supported = shipping_destination_supported
                     offer.last_checked_at = now
                     offer.price_last_verified_at = now
                     offer.updated_at = now
@@ -571,6 +646,7 @@ class OfferScraper:
                                 product_name=product_name,
                                 product_identifier=product_identifier,
                                 needs_browser=False,
+                                shipping_destination_supported=shipping_destination_supported,
                             )
 
             # Tier 2: real Chromium via Browserless CDP for JS-rendered prices, local shipping, or HTTP blocks.
@@ -634,6 +710,7 @@ class OfferScraper:
                 product_name=product_name,
                 product_identifier=product_identifier,
                 needs_browser=(html_override is None),
+                shipping_destination_supported=shipping_destination_supported,
             )
         except UnsafeURLError:
             offer.last_error = "unsafe_url_blocked"

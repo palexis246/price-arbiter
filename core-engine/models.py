@@ -154,6 +154,7 @@ class Offer(SQLModel, table=True):
     shipping_cost: Decimal = _money_field(ZERO)
     converted_shipping_cost: Decimal = _money_field(ZERO)
     shipping_known: bool = Field(default=False)
+    shipping_destination_supported: bool | None = Field(default=None, sa_column=Column(Boolean, nullable=True))
     is_aggregate_offer: bool = Field(default=False)
     free_shipping_threshold: Decimal | None = _opt_money_field()
     free_shipping_threshold_currency: str | None = Field(default=None, max_length=8)

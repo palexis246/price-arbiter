@@ -227,6 +227,7 @@ _REASON_HUMAN_MAP: dict[str, str] = {
     "http_404": "Page no longer exists (404)",
     "http_410": "Page removed (410)",
     "comparison_site_not_merchant": "Comparison site, not a store",
+    "shipping_destination_not_supported": "Store does not ship to your destination",
     "variant_mismatch:display_or_bundle": "Bulk pack or display box",
     "variant_mismatch:gtin_mismatch": "Different barcode (EAN/UPC)",
     "variant_mismatch:asin_mismatch": "Different Amazon ASIN",
@@ -1288,6 +1289,21 @@ def create_app(
             for url, reasons in sorted(opt.excluded_offers.items())
         ]
 
+        check_now = utcnow()
+
+        def _needs_manual_check(o: Offer) -> bool:
+            if o.last_error in {"bot_challenge_blocked", "robots_disallowed", "http_429"}:
+                return True
+            if (o.extraction_method or "") == "manual_entry":
+                verified_at = o.price_last_verified_at
+                return verified_at is None or (check_now - ensure_utc(verified_at)) > timedelta(hours=24)
+            return False
+
+        manual_check_offers = sorted(
+            (o for o in product_offers if _needs_manual_check(o)),
+            key=lambda r: (0 if (r.extraction_method == "manual_entry" and not r.last_error) else 1, r.domain),
+        )[:12]
+
         return templates.TemplateResponse(
             request=request,
             name="partials/product_detail.html",
@@ -1297,11 +1313,7 @@ def create_app(
                 "optimization": opt_dict,
                 "target_candidates": target_candidates,
                 "excluded_display": excluded_display,
-                "manual_check_offers": [
-                    o
-                    for o in sorted(product_offers, key=lambda r: r.domain)
-                    if o.last_error in {"bot_challenge_blocked", "robots_disallowed", "http_429"}
-                ][:12],
+                "manual_check_offers": manual_check_offers,
                 "multi_unit_tip": multi_unit_tip,
                 "buy_advice": buy_advice,
                 "target_price": format(product.target_price, "f") if product.target_price is not None else None,
