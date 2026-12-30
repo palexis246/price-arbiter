@@ -1,8 +1,15 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="space-y-7">
-  <!-- Hero quick-track bar -->
-  <section class="bg-gradient-to-br from-slate-900 to-slate-900/70 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-lg shadow-black/20">
+<div class="space-y-5">
+  {% if auth_required %}
+  <div id="auth-banner" class="bg-amber-950/40 border border-amber-700/40 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+    <span>Authentication is enabled. Enter your API key to load your private watchlist.</span>
+    <button type="button" onclick="openSettingsDrawer('prefs')" class="px-3 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-semibold">Enter API key</button>
+  </div>
+  {% endif %}
+
+  <!-- Hero quick-track -->
+  <section id="track-hero-section" class="bg-slate-900/85 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl shadow-black/20">
     <form id="track-form" class="space-y-3">
       <div class="flex flex-col sm:flex-row gap-2.5">
         <div class="relative flex-1">
@@ -13,106 +20,128 @@
             name="name"
             type="text"
             required
-            placeholder="Track any product by name or EAN..."
-            class="w-full rounded-xl bg-slate-950 border border-slate-800 pl-10 pr-4 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400 transition"
+            minlength="2"
+            autocomplete="off"
+            placeholder="Paste a store link, EAN barcode or product name..."
+            class="w-full rounded-xl bg-slate-950 border border-slate-800 pl-10 pr-4 py-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400 transition"
           >
         </div>
         <button
+          id="track-submit-btn"
           type="submit"
-          class="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-semibold text-sm px-5 py-2.5 transition active:scale-[0.98] shrink-0"
+          class="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-60 text-slate-950 font-semibold text-sm px-5 py-3 transition active:scale-[0.98] shrink-0"
         >
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
             <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
           </svg>
-          Track
+          Track price
         </button>
       </div>
 
-      <div>
-        <button
-          type="button"
-          onclick="toggleTrackOptions()"
-          class="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-200 transition"
-        >
-          <svg id="track-opts-chevron" class="w-3.5 h-3.5 transition-transform" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
-          </svg>
-          More options
-        </button>
-        <div id="track-options" class="hidden grid grid-cols-2 sm:grid-cols-4 gap-2.5 mt-2.5 pt-2.5 border-t border-slate-800/80">
+      <div class="flex flex-wrap items-center justify-between gap-2.5 text-xs">
+        <div class="flex items-center gap-2 bg-slate-950/80 border border-slate-800 rounded-lg px-2.5 py-1.5">
+          <label for="hero-target-price" class="text-slate-400 whitespace-nowrap">Alert me under</label>
           <input
-            name="identifier"
-            type="text"
-            placeholder="EAN / UPC / MPN"
-            class="rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
-          >
-          <input
-            name="target_qty"
+            id="hero-target-price"
+            name="target_price"
             type="number"
-            min="1"
-            value="1"
-            title="Target quantity"
-            placeholder="Qty"
-            class="rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-400"
+            step="0.01"
+            min="0.01"
+            placeholder="Optional"
+            class="w-24 bg-transparent text-slate-100 placeholder-slate-600 focus:outline-none font-mono"
           >
-          <input
-            name="postal_code_override"
-            type="text"
-            placeholder="Postal ({{ preferences.postal_code }})"
-            class="rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
-          >
-          <input
-            name="country_code_override"
-            type="text"
-            maxlength="4"
-            placeholder="Country ({{ preferences.country_code }})"
-            class="rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400 uppercase"
-          >
+          <span class="text-slate-500 font-mono text-[11px]">{{ preferences.target_currency or 'EUR' }}</span>
         </div>
+        <div class="flex items-center gap-3 text-slate-400">
+          <button
+            type="button"
+            onclick="toggleTrackOptions()"
+            class="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-slate-200 transition"
+          >
+            <svg id="track-opts-chevron" class="w-3 h-3 transition-transform" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
+            </svg>
+            Advanced
+          </button>
+        </div>
+      </div>
+
+      <div id="track-options" class="hidden grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2.5 border-t border-slate-800/80">
+        <input
+          name="identifier"
+          type="text"
+          placeholder="EAN / UPC / MPN (auto-detected)"
+          class="rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
+        >
+        <input
+          name="target_qty"
+          type="number"
+          min="1"
+          max="100"
+          value="1"
+          title="Target quantity"
+          placeholder="Qty"
+          class="rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-400"
+        >
+        <input
+          name="postal_code_override"
+          type="text"
+          placeholder="Postal ({{ preferences.postal_code }})"
+          class="rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
+        >
+        <input
+          name="country_code_override"
+          type="text"
+          maxlength="4"
+          placeholder="Country ({{ preferences.country_code }})"
+          class="rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400 uppercase"
+        >
       </div>
     </form>
   </section>
 
-  <!-- Tracked products grid -->
-  <section>
-    <div class="flex items-center justify-between mb-3.5">
-      <h2 class="text-sm font-semibold text-slate-200 tracking-tight">Tracked Products</h2>
+  <!-- Detail panel replaces watchlist when open -->
+  <section id="detail-panel" class="hidden"></section>
+
+  <!-- Watchlist -->
+  <section id="watchlist-section">
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+      <div class="flex items-center gap-3">
+        <h2 class="text-sm font-semibold text-slate-200">Watchlist</h2>
+        {% if products %}<span class="text-xs font-mono text-slate-500">{{ products | length }}</span>{% endif %}
+        {% if products | length > 2 %}
+        <div class="inline-flex rounded-lg bg-slate-900 border border-slate-800 p-0.5 text-[11px]">
+          <button type="button" data-filter="all" onclick="filterWatchlist('all', this)" class="px-2.5 py-1 rounded-md bg-slate-800 text-slate-100">All</button>
+          <button type="button" data-filter="target" onclick="filterWatchlist('target', this)" class="px-2.5 py-1 rounded-md text-slate-400 hover:text-slate-200">Below target</button>
+        </div>
+        {% endif %}
+      </div>
       <button
+        type="button"
         hx-get="/partials/products"
         hx-target="#products-grid"
         hx-swap="innerHTML"
-        class="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 text-slate-300 transition active:scale-95"
+        class="text-xs px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition"
       >
-        <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-        </svg>
-        Reload
+        Reload list
       </button>
     </div>
-    <div id="products-grid" class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div id="products-grid" class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
       {% include "partials/products_grid.html" %}
     </div>
   </section>
-
-  <!-- Detail panel (HTMX loaded) -->
-  <section id="detail-panel" class="hidden"></section>
 </div>
 
-<!-- Slide-over Settings Drawer -->
+<!-- Settings Drawer -->
 <div id="settings-drawer" class="drawer-root fixed inset-0 z-40" aria-hidden="true">
   <div class="drawer-backdrop absolute inset-0 bg-slate-950/70 backdrop-blur-sm" onclick="closeSettingsDrawer()"></div>
   <aside class="drawer-panel absolute right-0 top-0 bottom-0 w-full max-w-md bg-slate-900 border-l border-slate-800 shadow-2xl flex flex-col">
     <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
       <div>
         <h2 class="text-sm font-semibold text-slate-100">Settings</h2>
-        <p class="text-[11px] text-slate-400">Delivery filters &amp; merchant rules</p>
+        <p class="text-[11px] text-slate-400">Delivery destination and filters</p>
       </div>
-      <button
-        type="button"
-        onclick="closeSettingsDrawer()"
-        class="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition"
-        aria-label="Close settings"
-      >
+      <button type="button" onclick="closeSettingsDrawer()" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition" aria-label="Close settings">
         <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
           <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
         </svg>
@@ -120,251 +149,166 @@
     </div>
 
     <div class="px-5 pt-3 border-b border-slate-800 flex gap-4 text-xs font-medium">
-      <button
-        type="button"
-        data-drawer-tab="prefs"
-        onclick="switchDrawerTab('prefs')"
-        class="pb-2.5 border-b-2 border-emerald-400 text-emerald-300 transition"
-      >
-        Preferences
-      </button>
-      <button
-        type="button"
-        data-drawer-tab="stores"
-        onclick="switchDrawerTab('stores')"
-        class="pb-2.5 border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition"
-      >
-        Store Rules{% if stores %} ({{ stores | length }}){% endif %}
-      </button>
+      <button type="button" data-drawer-tab="prefs" onclick="switchDrawerTab('prefs')" class="pb-2.5 border-b-2 border-emerald-400 text-emerald-300 transition">Delivery &amp; API</button>
+      <button type="button" data-drawer-tab="stores" onclick="switchDrawerTab('stores')" class="pb-2.5 border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition">Merchant rules</button>
     </div>
 
     <div class="flex-1 overflow-y-auto p-5 space-y-5">
-      <div id="drawer-tab-prefs" class="tab-pane active">
+      <div id="drawer-tab-prefs" class="tab-pane active space-y-5">
         <form id="prefs-form" class="space-y-3.5">
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div class="grid grid-cols-3 gap-2.5">
             <div>
               <label class="block text-[11px] text-slate-400 mb-1">Postal code</label>
-              <input
-                name="postal_code"
-                type="text"
-                value="{{ preferences.postal_code }}"
-                class="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-emerald-400"
-              >
+              <input name="postal_code" type="text" value="{{ preferences.postal_code }}" required class="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-emerald-400">
             </div>
             <div>
               <label class="block text-[11px] text-slate-400 mb-1">Country</label>
-              <input
-                name="country_code"
-                type="text"
-                value="{{ preferences.country_code }}"
-                class="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-100 uppercase focus:outline-none focus:border-emerald-400"
-              >
+              <input name="country_code" type="text" value="{{ preferences.country_code }}" maxlength="3" required class="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-100 uppercase focus:outline-none focus:border-emerald-400">
             </div>
             <div>
               <label class="block text-[11px] text-slate-400 mb-1">Currency</label>
-              <select
-                name="target_currency"
-                class="w-full rounded-lg bg-slate-950 border border-slate-800 px-2 py-2 text-xs text-slate-100 focus:outline-none focus:border-emerald-400"
-              >
-                {% for cur in ['EUR', 'USD', 'GBP', 'CHF', 'PLN', 'CAD', 'AUD'] %}
+              <select name="target_currency" class="w-full rounded-lg bg-slate-950 border border-slate-800 px-2 py-2 text-xs text-slate-100 focus:outline-none focus:border-emerald-400">
+                {% for cur in ['EUR', 'USD', 'GBP', 'CHF', 'PLN', 'SEK', 'NOK', 'DKK', 'CZK', 'CAD', 'AUD'] %}
                 <option value="{{ cur }}" {% if preferences.target_currency == cur %}selected{% endif %}>{{ cur }}</option>
                 {% endfor %}
               </select>
             </div>
-            <div>
-              <label class="block text-[11px] text-slate-400 mb-1">Max days</label>
-              <input
-                name="max_delivery_days"
-                type="number"
-                min="0"
-                value="{{ preferences.max_delivery_days if preferences.max_delivery_days is not none else '' }}"
-                placeholder="Any"
-                class="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-emerald-400"
-              >
+          </div>
+
+          <details class="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+            <summary class="cursor-pointer text-xs font-medium text-slate-300">Filters &amp; advanced</summary>
+            <div class="space-y-3 pt-3 mt-3 border-t border-slate-800/80">
+              <div>
+                <label class="block text-[11px] text-slate-400 mb-1">Preferred listing languages (blank = all)</label>
+                <input name="preferred_languages" type="text" value="{{ preferences.preferred_languages | join(', ') }}" placeholder="e.g. IT, EN" class="w-full rounded-lg bg-slate-900 border border-slate-800 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 uppercase focus:outline-none focus:border-emerald-400">
+              </div>
+              <div>
+                <label class="block text-[11px] text-slate-400 mb-1">Blocked domains</label>
+                <input name="blocked_domains" type="text" value="{{ preferences.blocked_domains | join(', ') }}" placeholder="comma-separated" class="w-full rounded-lg bg-slate-900 border border-slate-800 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400">
+              </div>
+              <div>
+                <label class="block text-[11px] text-slate-400 mb-1">Blocked couriers</label>
+                <input name="blocked_couriers" type="text" value="{{ preferences.blocked_couriers | join(', ') }}" placeholder="comma-separated" class="w-full rounded-lg bg-slate-900 border border-slate-800 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400">
+              </div>
+              <div>
+                <label class="block text-[11px] text-slate-400 mb-1">Max delivery days</label>
+                <input name="max_delivery_days" type="number" min="0" value="{{ preferences.max_delivery_days if preferences.max_delivery_days is not none else '' }}" placeholder="Any" class="w-full rounded-lg bg-slate-900 border border-slate-800 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-emerald-400">
+              </div>
+              <div class="space-y-2 text-xs text-slate-300">
+                <label class="flex items-center gap-2.5 cursor-pointer">
+                  <input name="require_paypal" type="checkbox" {% if preferences.require_paypal %}checked{% endif %} class="accent-emerald-400 rounded">
+                  Require PayPal support
+                </label>
+                <label class="flex items-center gap-2.5 cursor-pointer">
+                  <input name="allow_refurbished" type="checkbox" {% if preferences.allow_refurbished %}checked{% endif %} class="accent-emerald-400 rounded">
+                  Allow refurbished &amp; used items
+                </label>
+              </div>
             </div>
-          </div>
-          <div>
-            <label class="block text-[11px] text-slate-400 mb-1">Blocked domains</label>
-            <input
-              name="blocked_domains"
-              type="text"
-              value="{{ preferences.blocked_domains | join(', ') }}"
-              placeholder="comma-separated (e.g. spam.example)"
-              class="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
-            >
-          </div>
-          <div>
-            <label class="block text-[11px] text-slate-400 mb-1">Blocked couriers</label>
-            <input
-              name="blocked_couriers"
-              type="text"
-              value="{{ preferences.blocked_couriers | join(', ') }}"
-              placeholder="comma-separated"
-              class="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
-            >
-          </div>
-          <div>
-            <label class="block text-[11px] text-slate-400 mb-1">Preferred languages (blank = all)</label>
-            <input
-              name="preferred_languages"
-              type="text"
-              value="{{ preferences.preferred_languages | join(', ') }}"
-              placeholder="e.g. IT, EN"
-              class="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 uppercase focus:outline-none focus:border-emerald-400"
-            >
-          </div>
-          <div class="space-y-2 pt-1 text-xs text-slate-300">
-            <label class="flex items-center gap-2.5 cursor-pointer">
-              <input name="require_paypal" type="checkbox" {% if preferences.require_paypal %}checked{% endif %} class="accent-emerald-400 rounded">
-              Require PayPal support
-            </label>
-            <label class="flex items-center gap-2.5 cursor-pointer">
-              <input name="allow_refurbished" type="checkbox" {% if preferences.allow_refurbished %}checked{% endif %} class="accent-emerald-400 rounded">
-              Allow refurbished &amp; used items
-            </label>
-          </div>
-          <button type="submit" class="w-full py-2 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-semibold text-xs transition active:scale-[0.98]">
-            Save Preferences
-          </button>
+          </details>
+
+          <button type="submit" class="w-full py-2 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-semibold text-xs transition">Save preferences</button>
         </form>
 
-        <div class="mt-5 pt-4 border-t border-slate-800 space-y-2">
-          <label class="block text-[11px] text-slate-400" for="local-api-key">API Key (optional, stored locally in browser)</label>
+        <div class="pt-4 border-t border-slate-800 space-y-2">
+          <label class="block text-xs font-medium text-slate-200" for="local-api-key">API key (browser local storage only)</label>
           <div class="flex gap-2">
-            <input
-              id="local-api-key"
-              type="password"
-              placeholder="Leave empty if API_KEY is unset"
-              class="flex-1 rounded-lg bg-slate-950 border border-slate-800 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
-            >
-            <button
-              type="button"
-              onclick="saveLocalApiKey()"
-              class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-100 transition"
-            >
-              Save
-            </button>
+            <input id="local-api-key" type="password" placeholder="Only needed if API_KEY is set on server" class="flex-1 rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400">
+            <button type="button" onclick="saveLocalApiKey()" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-100 transition">Save</button>
           </div>
+          <p class="text-[11px] text-slate-500">Used for REST, HTMX partials, and CSV downloads from this browser.</p>
         </div>
       </div>
 
-      <div id="drawer-tab-stores" class="tab-pane space-y-5">
-        <form id="store-rule-form" class="space-y-3">
-          <div class="grid grid-cols-2 gap-2.5">
-            <input
-              name="domain"
-              type="text"
-              required
-              placeholder="store.example.com"
-              class="rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
-            >
-            <input
-              name="ships_from_country"
-              type="text"
-              maxlength="4"
-              placeholder="Origin CC (e.g. DE)"
-              class="rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 uppercase focus:outline-none focus:border-emerald-400"
-            >
-          </div>
-          <div class="space-y-2 text-xs text-slate-300">
-            <label class="flex items-center gap-2.5 cursor-pointer">
-              <input name="coupons_stackable_with_sales" type="checkbox" class="accent-emerald-400">
-              Coupons stack with sale prices
-            </label>
-            <label class="flex items-center gap-2.5 cursor-pointer">
-              <input name="free_shipping_applies_pre_discount" type="checkbox" checked class="accent-emerald-400">
-              Free shipping threshold applies pre-discount
-            </label>
-            <label class="flex items-center gap-2.5 cursor-pointer">
-              <input name="vat_included" type="checkbox" checked class="accent-emerald-400">
-              VAT / IOSS already included
-            </label>
-          </div>
-          <input
-            name="payment_methods"
-            type="text"
-            placeholder="Payment methods (e.g. paypal, card)"
-            class="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
-          >
-          <input
-            name="notes"
-            type="text"
-            placeholder="Notes"
-            class="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400"
-          >
-          <button type="submit" class="w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-100 transition active:scale-[0.98]">
-            Save Store Rule
-          </button>
-        </form>
+      <div id="drawer-tab-stores" class="tab-pane">
+        <div class="space-y-5">
+          <p class="text-xs text-slate-400 leading-relaxed">Optional. Price Arbiter learns checkout rules automatically; use these overrides only when a store bills shipping or VAT differently.</p>
+          <form id="store-rule-form" class="space-y-3">
+            <div class="grid grid-cols-2 gap-2.5">
+              <input name="domain" type="text" required placeholder="store.example.com" class="rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400">
+              <input name="ships_from_country" type="text" maxlength="4" placeholder="Ships from (DE)" class="rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 uppercase focus:outline-none focus:border-emerald-400">
+            </div>
+            <div class="space-y-2 text-xs text-slate-300">
+              <label class="flex items-center gap-2.5 cursor-pointer">
+                <input name="coupons_stackable_with_sales" type="checkbox" class="accent-emerald-400"> Coupons stack on sale items
+              </label>
+              <label class="flex items-center gap-2.5 cursor-pointer">
+                <input name="free_shipping_applies_pre_discount" type="checkbox" checked class="accent-emerald-400"> Free shipping threshold checked before discount
+              </label>
+              <label class="flex items-center gap-2.5 cursor-pointer">
+                <input name="vat_included" type="checkbox" checked class="accent-emerald-400"> VAT / IOSS included in shown price
+              </label>
+            </div>
+            <input name="payment_methods" type="text" placeholder="Payment methods (paypal, card)" class="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400">
+            <input name="notes" type="text" placeholder="Notes" class="w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-400">
+            <button type="submit" class="w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-100 transition">Save merchant rule</button>
+          </form>
 
-        {% if stores %}
-        <div class="pt-3 border-t border-slate-800 space-y-2">
-          <div class="text-[11px] font-mono uppercase tracking-wider text-slate-500">Saved rules</div>
-          {% for s in stores %}
-          <div class="rounded-lg bg-slate-950 border border-slate-800/80 px-3 py-2 text-xs flex items-center justify-between gap-2">
-            <span class="font-mono text-slate-200 truncate">{{ s.domain }}</span>
-            <div class="flex items-center gap-2 shrink-0">
-              <span class="text-[11px] text-slate-400">
-                {% if s.ships_from_country %}{{ s.ships_from_country }} &middot; {% endif %}
-                {% if s.vat_included %}VAT incl{% else %}VAT excl{% endif %}
-              </span>
-              <button
-                type="button"
-                onclick="deleteStoreRule({{ s.domain | tojson }})"
-                class="text-slate-500 hover:text-rose-400 px-1 rounded transition"
-                title="Delete store rule"
-              >
-                &times;
-              </button>
+          <div class="pt-3 border-t border-slate-800 space-y-2">
+            <div class="text-[11px] font-mono uppercase tracking-wider text-slate-500">Saved rules</div>
+            <div id="stores-list-container" class="space-y-2">
+              {% for s in stores %}
+              <div class="rounded-lg bg-slate-950 border border-slate-800/80 px-3 py-2 text-xs flex items-center justify-between gap-2">
+                <span class="font-mono text-slate-200 truncate">{{ s.domain }}</span>
+                <div class="flex items-center gap-2 shrink-0">
+                  <span class="text-[11px] text-slate-400">{% if s.ships_from_country %}{{ s.ships_from_country }} &middot; {% endif %}{{ 'VAT incl' if s.vat_included else 'VAT excl' }}</span>
+                  <button type="button" onclick="deleteStoreRule({{ s.domain | tojson }})" class="text-slate-500 hover:text-rose-400 px-1 rounded transition" title="Delete store rule">&times;</button>
+                </div>
+              </div>
+              {% endfor %}
             </div>
           </div>
-          {% endfor %}
         </div>
-        {% endif %}
       </div>
     </div>
 
-    <div class="px-5 py-3.5 border-t border-slate-800 bg-slate-950/60 text-[11px] font-mono text-slate-400 flex items-center justify-between gap-2">
-      <span>Alerts: <span class="{% if telegram_enabled %}text-emerald-400{% else %}text-slate-500{% endif %}">{{ "Telegram ON" if telegram_enabled else "Off" }}</span></span>
-      <span>Tokens: <span class="text-slate-200">{{ usage.total_tokens }}</span> / {{ "UNLIMITED" if token_budget <= 0 else token_budget }}</span>
+    <div class="px-5 py-3 border-t border-slate-800 bg-slate-950/60 text-[11px] font-mono text-slate-400 flex items-center justify-between gap-2">
+      <span>Alerts: <span class="{% if telegram_enabled %}text-emerald-400{% else %}text-slate-500{% endif %}">{{ 'Telegram on' if telegram_enabled else 'Off' }}</span></span>
+      <span>Tokens today: <span class="text-slate-200">{{ usage.total_tokens }}</span> / {{ 'no cap' if token_budget <= 0 else token_budget }}</span>
     </div>
   </aside>
 </div>
 
 <script>
+  window.__PA_AUTH_REQUIRED = {{ 'true' if auth_required else 'false' }};
+
   function toggleTrackOptions() {
     const opts = document.getElementById('track-options');
     const chev = document.getElementById('track-opts-chevron');
     const isHidden = opts.classList.toggle('hidden');
-    chev.style.transform = isHidden ? '' : 'rotate(90deg)';
+    if (chev) chev.style.transform = isHidden ? '' : 'rotate(90deg)';
   }
 
-  function openSettingsDrawer() {
+  function closeMenus() {
+    document.querySelectorAll('details.card-menu[open]').forEach((d) => d.removeAttribute('open'));
+  }
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('details.card-menu')) closeMenus();
+  });
+
+  function filterWatchlist(mode, btn) {
+    document.querySelectorAll('[data-filter]').forEach((b) => {
+      const active = b === btn;
+      b.classList.toggle('bg-slate-800', active);
+      b.classList.toggle('text-slate-100', active);
+      b.classList.toggle('text-slate-400', !active);
+    });
+    document.querySelectorAll('[data-card-id]').forEach((card) => {
+      const show = mode === 'all' || card.dataset.belowTarget === '1';
+      card.classList.toggle('hidden', !show);
+    });
+  }
+
+  function openSettingsDrawer(tab) {
     const keyInput = document.getElementById('local-api-key');
     if (keyInput) keyInput.value = localStorage.getItem('pa_api_key') || '';
     const drawer = document.getElementById('settings-drawer');
     drawer.classList.add('open');
     drawer.setAttribute('aria-hidden', 'false');
-  }
-
-  function saveLocalApiKey() {
-    const val = (document.getElementById('local-api-key').value || '').trim();
-    if (val) {
-      localStorage.setItem('pa_api_key', val);
-      showToast('API key saved in browser.');
-    } else {
-      localStorage.removeItem('pa_api_key');
-      showToast('API key cleared.');
-    }
-  }
-
-  async function deleteStoreRule(domain) {
-    try {
-      await deleteItem(`/api/stores/${encodeURIComponent(domain)}/rules`);
-      showToast(`Removed rules for ${domain}`);
-      setTimeout(() => location.reload(), 400);
-    } catch (err) {
-      showToast(err.message, true);
+    if (tab) switchDrawerTab(tab);
+    if (window.__PA_AUTH_REQUIRED) {
+      setTimeout(() => keyInput && keyInput.focus(), 120);
     }
   }
 
@@ -386,29 +330,131 @@
     document.getElementById('drawer-tab-stores').classList.toggle('active', name === 'stores');
   }
 
+  function renderStoresRows(rows) {
+    const box = document.getElementById('stores-list-container');
+    if (!box) return;
+    box.innerHTML = '';
+    (rows || []).forEach((s) => {
+      const row = document.createElement('div');
+      row.className = 'rounded-lg bg-slate-950 border border-slate-800/80 px-3 py-2 text-xs flex items-center justify-between gap-2';
+      const left = document.createElement('span');
+      left.className = 'font-mono text-slate-200 truncate';
+      left.textContent = s.domain;
+      const right = document.createElement('button');
+      right.type = 'button';
+      right.className = 'text-slate-500 hover:text-rose-400 px-1 rounded transition';
+      right.textContent = 'Remove';
+      right.onclick = () => deleteStoreRule(s.domain);
+      row.appendChild(left);
+      row.appendChild(right);
+      box.appendChild(row);
+    });
+  }
+
+  async function loadAuthenticatedData() {
+    htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
+    try {
+      const pr = await fetch('/api/preferences', { headers: authHeaders(false) });
+      if (pr.ok) {
+        const p = await pr.json();
+        const f = document.getElementById('prefs-form');
+        if (f) {
+          f.postal_code.value = p.postal_code || '';
+          f.country_code.value = p.country_code || '';
+          f.target_currency.value = p.target_currency || 'EUR';
+          f.max_delivery_days.value = p.max_delivery_days ?? '';
+          f.blocked_domains.value = (p.blocked_domains || []).join(', ');
+          f.blocked_couriers.value = (p.blocked_couriers || []).join(', ');
+          f.preferred_languages.value = (p.preferred_languages || []).join(', ');
+          f.require_paypal.checked = !!p.require_paypal;
+          f.allow_refurbished.checked = !!p.allow_refurbished;
+        }
+        const destEl = document.getElementById('header-dest-text');
+        if (destEl) destEl.textContent = `${p.postal_code} / ${p.country_code}`;
+      }
+      const sr = await fetch('/api/stores', { headers: authHeaders(false) });
+      if (sr.ok) renderStoresRows(await sr.json());
+      const banner = document.getElementById('auth-banner');
+      if (banner) banner.classList.add('hidden');
+      window.__PA_AUTH_REQUIRED = false;
+    } catch (_) {}
+  }
+
+  function saveLocalApiKey() {
+    const val = (document.getElementById('local-api-key').value || '').trim();
+    if (val) {
+      localStorage.setItem('pa_api_key', val);
+      showToast('API key saved in this browser.');
+    } else {
+      localStorage.removeItem('pa_api_key');
+      showToast('API key cleared.');
+    }
+    closeSettingsDrawer();
+    loadAuthenticatedData();
+  }
+
+  async function deleteStoreRule(domain) {
+    try {
+      await deleteItem(`/api/stores/${encodeURIComponent(domain)}/rules`);
+      showToast(`Removed rules for ${domain}`);
+      const sr = await fetch('/api/stores', { headers: authHeaders(false) });
+      if (sr.ok) renderStoresRows(await sr.json());
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') closeSettingsDrawer();
   });
 
+  function openProductDetail(id, tab) {
+    window.__currentDetailId = id;
+    const activeTab = tab || window.__detailTab || 'offers';
+    htmx.ajax('GET', `/partials/products/${id}/detail?tab=${encodeURIComponent(activeTab)}`, { target: '#detail-panel', swap: 'innerHTML' });
+  }
+
+  function closeProductDetail() {
+    window.__currentDetailId = null;
+    const panel = document.getElementById('detail-panel');
+    panel.classList.add('hidden');
+    panel.innerHTML = '';
+    document.getElementById('watchlist-section').classList.remove('hidden');
+    document.getElementById('track-hero-section').classList.remove('hidden');
+    htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   document.getElementById('track-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target;
+    const btn = document.getElementById('track-submit-btn');
+    const nameVal = f.name.value.trim();
+    if (!nameVal) return;
+    const targetPriceVal = f.target_price.value.trim();
     const payload = {
-      name: f.name.value.trim(),
+      name: nameVal,
       identifier: f.identifier.value.trim() || null,
-      target_qty: parseInt(f.target_qty.value || '1', 10),
+      target_price: targetPriceVal || null,
+      target_qty: parseInt(f.target_qty.value || '1', 10) || 1,
       postal_code_override: f.postal_code_override.value.trim() || null,
       country_code_override: f.country_code_override.value.trim() || null,
       auto_discover: true,
     };
+    btn.disabled = true;
+    btn.textContent = 'Adding...';
     try {
-      await postJson('/api/products/track', payload);
+      const data = await postJson('/api/products/track', payload);
       f.reset();
       f.target_qty.value = '1';
-      showToast('Product added. Discovery started.');
+      showToast(data.already_tracked ? 'Already on your watchlist - opening.' : 'Product added. Searching stores now.');
       htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
+      openProductDetail(data.id, 'offers');
     } catch (err) {
       showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = '<svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" /></svg> Track price';
     }
   });
 
@@ -416,10 +462,7 @@
     e.preventDefault();
     const f = e.target;
     const domain = f.domain.value.trim();
-    const methods = f.payment_methods.value
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const methods = f.payment_methods.value.split(',').map((s) => s.trim()).filter(Boolean);
     const payload = {
       coupons_stackable_with_sales: f.coupons_stackable_with_sales.checked,
       free_shipping_applies_pre_discount: f.free_shipping_applies_pre_discount.checked,
@@ -431,7 +474,11 @@
     try {
       await postJson(`/api/stores/${encodeURIComponent(domain)}/rules`, payload);
       showToast(`Saved rules for ${domain}`);
-      setTimeout(() => location.reload(), 500);
+      f.reset();
+      f.free_shipping_applies_pre_discount.checked = true;
+      f.vat_included.checked = true;
+      const sr = await fetch('/api/stores', { headers: authHeaders(false) });
+      if (sr.ok) renderStoresRows(await sr.json());
     } catch (err) {
       showToast(err.message, true);
     }
@@ -467,19 +514,24 @@
   document.body.addEventListener('htmx:afterSwap', (evt) => {
     if (evt.detail.target && evt.detail.target.id === 'detail-panel') {
       evt.detail.target.classList.remove('hidden');
-      evt.detail.target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      document.getElementById('watchlist-section').classList.add('hidden');
+      document.getElementById('track-hero-section').classList.add('hidden');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   });
 
   async function refreshProduct(id) {
     try {
-      const res = await postJson(`/api/products/${id}/refresh?background=true`, {});
+      const res = await postJson(`/api/products/${id}/refresh?background=true&force=true`, {});
       if (res.status === 'already_running') {
-        showToast('Refresh already in progress.');
+        showToast('Already checking this product.');
         return;
       }
-      showToast('Refresh started in background.');
+      showToast('Checking reachable stores now...');
       htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
+      setTimeout(() => {
+        if (window.__currentDetailId === id) openProductDetail(id, window.__detailTab || 'offers');
+      }, 1500);
     } catch (err) {
       showToast(err.message, true);
     }
@@ -487,27 +539,49 @@
 
   async function discoverProduct(id) {
     try {
-      const res = await postJson(`/api/products/${id}/refresh?discover=true&background=true`, {});
+      const res = await postJson(`/api/products/${id}/refresh?discover=true&background=true&force=true`, {});
       if (res.status === 'already_running') {
-        showToast('Discovery already in progress.');
+        showToast('Search already in progress.');
         return;
       }
-      showToast('Discovery started in background.');
+      showToast('Searching for more stores now...');
       htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
+      if (window.__currentDetailId === id) {
+        setTimeout(() => openProductDetail(id, window.__detailTab || 'offers'), 1500);
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  async function togglePauseProduct(id, paused) {
+    try {
+      await patchJson(`/api/products/${id}`, { monitoring_paused: paused });
+      showToast(paused ? 'Monitoring paused.' : 'Monitoring resumed.');
+      htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
+      if (window.__currentDetailId === id) openProductDetail(id, window.__detailTab || 'offers');
     } catch (err) {
       showToast(err.message, true);
     }
   }
 
   async function deleteProduct(id) {
+    if (!window.confirm('Remove this product from your watchlist?')) return;
     try {
       await deleteItem(`/api/products/${id}`);
-      htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
-      document.getElementById('detail-panel').classList.add('hidden');
+      if (window.__currentDetailId === id) {
+        closeProductDetail();
+      } else {
+        htmx.ajax('GET', '/partials/products', { target: '#products-grid', swap: 'innerHTML' });
+      }
       showToast('Product removed.');
     } catch (err) {
       showToast(err.message, true);
     }
+  }
+
+  if (window.__PA_AUTH_REQUIRED) {
+    document.addEventListener('DOMContentLoaded', () => openSettingsDrawer('prefs'));
   }
 </script>
 {% endblock %}

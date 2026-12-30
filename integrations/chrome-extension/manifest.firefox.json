@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Price Arbiter Quick Add",
-  "version": "1.0.0",
-  "description": "Send the currently viewed product URL and visible price to your self-hosted Price Arbiter instance with one click.",
+  "version": "1.1.0",
+  "description": "Save a product's live price from your browser to Price Arbiter with one click. Never rewrites links.",
   "browser_specific_settings": {
     "gecko": {
       "id": "price-arbiter-quick-add@local.invalid",

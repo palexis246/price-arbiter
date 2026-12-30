@@ -5,7 +5,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field as PydanticField, PlainSerializer, field_validator
-from sqlalchemy import JSON, Column, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Column, Index, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 from database import DecimalString
@@ -124,6 +124,11 @@ class Product(SQLModel, table=True):
     country_code_override: str | None = Field(default=None, max_length=8)
     currency: str = Field(default="EUR", max_length=8)
     active: bool = Field(default=True, index=True)
+    target_price: Decimal | None = _opt_money_field()
+    monitoring_paused: bool = Field(default=False)
+    check_interval_minutes: int | None = Field(default=None)
+    next_scrape_at: datetime | None = Field(default=None)
+    last_discovery_summary: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
     last_discovery_at: datetime | None = Field(default=None)
     last_scraped_at: datetime | None = Field(default=None)
     created_at: datetime = Field(default_factory=utcnow)
@@ -149,10 +154,15 @@ class Offer(SQLModel, table=True):
     shipping_cost: Decimal = _money_field(ZERO)
     converted_shipping_cost: Decimal = _money_field(ZERO)
     shipping_known: bool = Field(default=False)
+    is_aggregate_offer: bool = Field(default=False)
     free_shipping_threshold: Decimal | None = _opt_money_field()
+    free_shipping_threshold_currency: str | None = Field(default=None, max_length=8)
     estimated_vat: Decimal = _money_field(ZERO)
     estimated_duty: Decimal = _money_field(ZERO)
+    estimated_handling_fee: Decimal = _money_field(ZERO)
+    vat_included: bool | None = Field(default=None, sa_column=Column(Boolean, nullable=True))
     gtin: str | None = Field(default=None, max_length=64)
+    mpn: str | None = Field(default=None, max_length=64)
     promo_hints: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
     variant_flag: str | None = Field(default=None, max_length=64)
 
@@ -163,8 +173,13 @@ class Offer(SQLModel, table=True):
     in_stock: bool = Field(default=True)
     on_sale: bool = Field(default=False)
     extraction_method: str = Field(default="discovery", max_length=64)
+    discovery_source: str = Field(default="discovery", max_length=120)
     last_error: str | None = Field(default=None, max_length=500)
     last_checked_at: datetime | None = Field(default=None)
+    price_last_verified_at: datetime | None = Field(default=None)
+    etag: str | None = Field(default=None, max_length=128)
+    last_modified_header: str | None = Field(default=None, max_length=120)
+    needs_browser: bool = Field(default=False)
     updated_at: datetime = Field(default_factory=utcnow)
 
 
@@ -205,6 +220,25 @@ class PriceSnapshot(SQLModel, table=True):
     effective_unit_cost: Decimal = _money_field(ZERO)
     quantity: int = Field(default=1, ge=1)
     applied_coupons: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    currency: str = Field(default="EUR", max_length=8)
+    recorded_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class OfferPriceSnapshot(SQLModel, table=True):
+    """Per-offer price history so alerts never compare different stores as one series."""
+
+    __tablename__ = "offer_price_snapshots"
+    __table_args__ = (Index("ix_offer_price_offer_time", "offer_id", "recorded_at"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    product_id: int = Field(foreign_key="products.id", index=True)
+    offer_id: int | None = Field(default=None, foreign_key="offers.id", index=True)
+    domain: str = Field(max_length=255, index=True)
+    item_unit_price: Decimal = _money_field(ZERO)
+    landed_unit_cost: Decimal = _money_field(ZERO)
+    shipping_cost: Decimal = _money_field(ZERO)
+    shipping_known: bool = Field(default=False)
+    total_cost: Decimal = _money_field(ZERO)
     currency: str = Field(default="EUR", max_length=8)
     recorded_at: datetime = Field(default_factory=utcnow, index=True)
 
@@ -270,14 +304,54 @@ class ExchangeRate(SQLModel, table=True):
 # ---------------------------------------------------------------------------
 
 
+def _opt_non_negative_decimal(value: Any) -> Decimal | None:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    dec = to_decimal(value)
+    if dec < ZERO:
+        raise ValueError("Amount must be non-negative")
+    return dec
+
+
 class ProductCreateRequest(BaseModel):
-    name: str = PydanticField(min_length=2, max_length=300)
+    name: str = PydanticField(min_length=2, max_length=1000)
     identifier: str | None = PydanticField(default=None, max_length=64)
+    url: str | None = PydanticField(default=None, max_length=1000)
     category: str | None = PydanticField(default=None, max_length=120)
+    target_price: Decimal | None = None
     target_qty: int = PydanticField(default=1, ge=1, le=100)
     postal_code_override: str | None = PydanticField(default=None, max_length=24)
     country_code_override: str | None = PydanticField(default=None, max_length=8)
     auto_discover: bool = True
+
+    @field_validator("target_price", mode="before")
+    @classmethod
+    def _target_dec(cls, value: Any) -> Decimal | None:
+        return _opt_non_negative_decimal(value)
+
+    @field_validator("country_code_override")
+    @classmethod
+    def _upper_cc(cls, value: str | None) -> str | None:
+        return value.strip().upper() if value and value.strip() else None
+
+    @field_validator("postal_code_override")
+    @classmethod
+    def _strip_pc(cls, value: str | None) -> str | None:
+        return value.strip() if value and value.strip() else None
+
+
+class ProductUpdateRequest(BaseModel):
+    target_price: Decimal | None = None
+    target_qty: int | None = PydanticField(default=None, ge=1, le=100)
+    postal_code_override: str | None = PydanticField(default=None, max_length=24)
+    country_code_override: str | None = PydanticField(default=None, max_length=8)
+    check_interval_minutes: int | None = PydanticField(default=None, ge=15, le=10080)
+    monitoring_paused: bool | None = None
+
+    @field_validator("target_price", mode="before")
+    @classmethod
+    def _target_dec(cls, value: Any) -> Decimal | None:
+        return _opt_non_negative_decimal(value)
 
     @field_validator("country_code_override")
     @classmethod
@@ -405,6 +479,8 @@ class ManualOfferPriceRequest(BaseModel):
     on_sale: bool = False
     condition: str = "new"
     title: str | None = PydanticField(default=None, max_length=400)
+    gtin: str | None = PydanticField(default=None, max_length=64)
+    mpn: str | None = PydanticField(default=None, max_length=64)
     ships_from_country: str | None = PydanticField(default=None, max_length=8)
 
     @field_validator("unit_price", "shipping_cost", mode="before")
@@ -452,6 +528,7 @@ class OptimizationCandidate(BaseModel):
     domain: str
     url: str
     title: str
+    seller: str | None = None
     quantity: int
     unit_price: MoneyDecimal
     raw_unit_price: MoneyDecimal | None = None
@@ -463,8 +540,17 @@ class OptimizationCandidate(BaseModel):
     shipping_known: bool = False
     estimated_vat: MoneyDecimal
     estimated_duty: MoneyDecimal
+    estimated_handling_fee: MoneyDecimal = ZERO
+    customs_note: str = ""
+    total_cost_complete: bool = True
     total_cost: MoneyDecimal
     effective_unit_cost: MoneyDecimal
+    net_item_unit_cost: MoneyDecimal = ZERO
+    goods_discount: MoneyDecimal = ZERO
+    gtin_verified: bool = False
+    cost_basis: str = "landed"
+    discovery_source: str = "discovery"
+    free_shipping_threshold: MoneyDecimal | None = None
     currency: str = "EUR"
     applied_coupons: list[str] = PydanticField(default_factory=list)
     free_shipping_applied: bool = False
@@ -501,6 +587,8 @@ class AlertEvaluation(BaseModel):
     discount_percent: MoneyDecimal = ZERO
     savings_amount: MoneyDecimal = ZERO
     is_historical_low: bool = False
+    target_price: MoneyDecimal | None = None
+    shipping_known: bool = True
     domain: str = ""
     offer_url: str = ""
     currency: str = "EUR"

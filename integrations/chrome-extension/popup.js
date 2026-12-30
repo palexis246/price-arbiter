@@ -41,14 +41,31 @@ function tokenizeForMatch(text) {
   );
 }
 
-function selectBestMatchingProduct(products, title, url) {
+function isNumericGtin(value) {
+  return /^\d{8}(?:\d{4,6})?$/.test(String(value || "").trim());
+}
+
+function selectBestMatchingProduct(products, title, url, gtin = "") {
   if (!products.length) return null;
+  const cleanGtin = isNumericGtin(gtin) ? String(gtin).trim() : "";
+
+  // Exact GTIN match always wins and never attaches a barcode onto a different GTIN watch.
+  if (cleanGtin) {
+    for (const p of products) {
+      if (String(p.identifier || "").trim() === cleanGtin) return String(p.id);
+    }
+  }
+
   const haystack = tokenizeForMatch(`${title || ""} ${url || ""}`);
   if (!haystack.size) return null;
 
   let bestId = null;
   let bestScore = 0;
   for (const p of products) {
+    const pIdent = String(p.identifier || "").trim();
+    if (cleanGtin && isNumericGtin(pIdent) && pIdent !== cleanGtin) {
+      continue; // Never auto-attach a different barcode to this tracked product.
+    }
     const tokens = tokenizeForMatch(`${p.name || ""} ${p.original_query || ""} ${p.identifier || ""}`);
     if (!tokens.size) continue;
     let hits = 0;
@@ -56,7 +73,8 @@ function selectBestMatchingProduct(products, title, url) {
       if (haystack.has(tok)) hits += 1;
     }
     const score = hits / tokens.size;
-    if (score >= 0.4 && score > bestScore) {
+    const threshold = cleanGtin ? 0.6 : 0.5;
+    if (score >= threshold && score > bestScore) {
       bestScore = score;
       bestId = String(p.id);
     }
@@ -72,7 +90,21 @@ function extractVisibleProductInfo() {
     shipping: "",
     currency: "",
     inStock: true,
+    gtin: "",
+    mpn: "",
   };
+
+  function validNumericGtin(raw) {
+    const d = String(raw || "").replace(/[\s-]+/g, "");
+    if (!/^\d{8}(?:\d{4,6})?$/.test(d)) return "";
+    let sum = 0;
+    for (let i = 0; i < d.length - 1; i++) {
+      const digit = Number(d[d.length - 2 - i]);
+      sum += digit * (i % 2 === 0 ? 3 : 1);
+    }
+    const check = (10 - (sum % 10)) % 10;
+    return check === Number(d[d.length - 1]) ? d : "";
+  }
 
   function parseDecimalText(raw) {
     if (raw === null || raw === undefined) return "";
@@ -151,6 +183,11 @@ function extractVisibleProductInfo() {
         const types = Array.isArray(node["@type"]) ? node["@type"] : [node["@type"]];
         if (!types.some((t) => typeof t === "string" && t.toLowerCase().endsWith("product"))) continue;
         if (node.name && typeof node.name === "string") result.title = node.name.trim();
+        for (const key of ["gtin13", "gtin14", "gtin12", "gtin8", "gtin"]) {
+          const g = validNumericGtin(Array.isArray(node[key]) ? node[key][0] : node[key]);
+          if (g) { result.gtin = g; break; }
+        }
+        if (node.mpn) result.mpn = String(node.mpn).trim().slice(0, 64);
         const offers = Array.isArray(node.offers) ? node.offers : node.offers ? [node.offers] : [];
         for (const off of offers) {
           if (!off || typeof off !== "object") continue;
@@ -229,12 +266,27 @@ function extractVisibleProductInfo() {
     }
   }
 
+  if (!result.gtin || !result.mpn) {
+    const metaGtin = document.querySelector('meta[property="product:gtin"], meta[property="product:ean"], [itemprop="gtin13"], [itemprop="gtin8"]');
+    if (!result.gtin && metaGtin) result.gtin = validNumericGtin(metaGtin.getAttribute("content") || metaGtin.textContent);
+    const mpnEl = document.querySelector('[itemprop="mpn"], meta[property="product:mpn"]');
+    if (!result.mpn && mpnEl) result.mpn = (mpnEl.getAttribute("content") || mpnEl.textContent || "").trim().slice(0, 64);
+    if (!result.gtin) {
+      const m = (document.body ? document.body.innerText.slice(0, 40000) : "").match(/\b(?:EAN|GTIN|UPC)\s*[:#]?\s*(\d{8,14})\b/i);
+      if (m) result.gtin = validNumericGtin(m[1]);
+    }
+  }
+
   return result;
 }
 
-async function loadProducts(config, matchTitle = "", matchUrl = "", forceSelectId = null) {
+async function loadProducts(config, matchTitle = "", matchUrl = "", forceSelectId = null, gtin = "") {
   const select = document.getElementById("product");
   select.innerHTML = "";
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = "Choose tracked product...";
+  select.appendChild(placeholder);
   const resp = await fetch(`${config.baseUrl}/api/products/summary`, {
     headers: buildHeaders(config.apiKey),
   });
@@ -242,19 +294,16 @@ async function loadProducts(config, matchTitle = "", matchUrl = "", forceSelectI
   const data = await resp.json();
   const items = data.products || [];
   if (!items.length) {
-    const opt = document.createElement("option");
-    opt.value = "";
-    opt.textContent = "No tracked products yet (click Track New)";
-    select.appendChild(opt);
+    placeholder.textContent = "No tracked products yet (click Track New)";
     return;
   }
   for (const p of items) {
     const opt = document.createElement("option");
     opt.value = String(p.id);
-    opt.textContent = p.name;
+    opt.textContent = p.name + (p.identifier ? ` (${p.identifier})` : "");
     select.appendChild(opt);
   }
-  const preferredId = forceSelectId || selectBestMatchingProduct(items, matchTitle, matchUrl);
+  const preferredId = forceSelectId || selectBestMatchingProduct(items, matchTitle, matchUrl, gtin);
   if (preferredId && [...select.options].some((o) => o.value === String(preferredId))) {
     select.value = String(preferredId);
   }
@@ -294,6 +343,8 @@ async function sendOfferToProduct(config, productId) {
       shipping_known: shippingKnown,
       currency,
       in_stock: inStock,
+      gtin: document.getElementById("gtin-value").value || null,
+      mpn: document.getElementById("mpn-value").value || null,
     }),
   });
   const data = await resp.json().catch(() => ({}));
@@ -308,6 +359,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   let detectedTitle = "";
   let currentUrl = "";
+  let detectedGtin = "";
 
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -329,6 +381,12 @@ document.addEventListener("DOMContentLoaded", async () => {
           if (result.price) document.getElementById("price").value = result.price;
           if (result.shipping !== "") document.getElementById("shipping").value = result.shipping;
           document.getElementById("in-stock").checked = result.inStock !== false;
+          detectedGtin = result.gtin || "";
+          document.getElementById("gtin-value").value = result.gtin || "";
+          document.getElementById("mpn-value").value = result.mpn || "";
+          if (result.gtin) {
+            document.getElementById("gtin-label").textContent = `GTIN verified on page: ${result.gtin}`;
+          }
           if (result.currency) {
             const curSel = document.getElementById("currency");
             if ([...curSel.options].some((o) => o.value === result.currency)) {
@@ -345,7 +403,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   try {
-    await loadProducts(config, detectedTitle, currentUrl);
+    await loadProducts(config, detectedTitle, currentUrl, null, detectedGtin);
   } catch (err) {
     setStatus(`Could not reach backend: ${err.message}`, "err");
   }
@@ -385,8 +443,9 @@ document.getElementById("save-btn").addEventListener("click", async () => {
     setStatus("Sending...");
     const data = await sendOfferToProduct(config, productId);
     const shipNote = data.shipping_known ? `+${data.converted_shipping_cost} ship` : "ship TBD";
+    const gtinNote = data.variant_flag ? ` WARNING: ${data.variant_flag}` : "";
     setStatus(
-      `Saved ${data.unit_price} ${data.currency} (${shipNote}, +${data.estimated_vat} VAT)`,
+      `Saved ${data.unit_price} ${data.currency} (${shipNote}, +${data.estimated_vat} VAT)${gtinNote}`,
       "ok",
     );
   } catch (err) {
@@ -419,8 +478,9 @@ document.getElementById("track-new-btn").addEventListener("click", async () => {
       headers: buildHeaders(config.apiKey, true),
       body: JSON.stringify({
         name: title,
+        identifier: document.getElementById("gtin-value").value || null,
         target_qty: 1,
-        auto_discover: false,
+        auto_discover: document.getElementById("discover-check").checked,
       }),
     });
     const created = await trackResp.json().catch(() => ({}));

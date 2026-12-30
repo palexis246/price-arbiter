@@ -126,7 +126,9 @@ async def test_ui_e2e_rendering_csv_exports_and_store_import(app_instance, db_en
         assert dash_soup.select_one("#products-grid") is not None
         assert dash_soup.select_one("#settings-drawer") is not None
         assert dash_soup.select_one("svg[aria-label='Price trend sparkline']") is not None
-        assert "JSON-LD + ship known" in dash_resp.text
+        # Card UI stays clean: price basis and coupon are shown, verbose parser labels stay in offers detail.
+        assert "incl. shipping" in dash_resp.text
+        assert "View offers" in dash_resp.text
         assert "AUDIO10" in dash_resp.text
 
         # Detail partial tabs check

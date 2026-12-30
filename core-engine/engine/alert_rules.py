@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 from dataclasses import dataclass
@@ -31,6 +32,21 @@ class PriceStats:
     historical_low: Decimal | None
     sample_count_30d: int
     total_samples: int
+    lowest_30d: Decimal | None = None
+    median_30d: Decimal | None = None
+    history_span_days: Decimal = ZERO
+    omnibus_30d_verified: bool = False
+
+
+def _median_decimal(values: list[Decimal]) -> Decimal | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    n = len(ordered)
+    mid = n // 2
+    if n % 2 == 1:
+        return quantize_money(ordered[mid])
+    return quantize_money((ordered[mid - 1] + ordered[mid]) / Decimal("2"))
 
 
 def compute_price_stats(
@@ -44,13 +60,17 @@ def compute_price_stats(
 
     all_prices: list[Decimal] = []
     window_prices: list[Decimal] = []
+    earliest: datetime | None = None
 
     for snap in snapshots:
         unit_equiv = snap.effective_unit_cost if snap.effective_unit_cost > ZERO else snap.total_cost
         if unit_equiv <= ZERO:
             continue
         all_prices.append(unit_equiv)
-        if ensure_utc(snap.recorded_at) >= cutoff:
+        ts = ensure_utc(snap.recorded_at)
+        if earliest is None or ts < earliest:
+            earliest = ts
+        if ts >= cutoff:
             window_prices.append(unit_equiv)
 
     avg_30d: Decimal | None = None
@@ -58,13 +78,40 @@ def compute_price_stats(
         avg_30d = quantize_money(sum(window_prices, ZERO) / Decimal(len(window_prices)))
 
     historical_low = quantize_money(min(all_prices)) if all_prices else None
+    lowest_30d = quantize_money(min(window_prices)) if window_prices else None
+    median_30d = _median_decimal(window_prices)
+    span_days = (
+        quantize_money(Decimal(str((ref_time - earliest).total_seconds())) / Decimal("86400"))
+        if earliest is not None
+        else ZERO
+    )
+    # EU Omnibus "30-day prior price" label is only honest once >= 30 days of history were observed.
+    omnibus_ok = bool(earliest is not None and (ref_time - earliest) >= timedelta(days=30))
 
     return PriceStats(
         avg_30d=avg_30d,
         historical_low=historical_low,
         sample_count_30d=len(window_prices),
         total_samples=len(all_prices),
+        lowest_30d=lowest_30d,
+        median_30d=median_30d,
+        history_span_days=span_days,
+        omnibus_30d_verified=omnibus_ok,
     )
+
+
+def _cooldown_blocks(
+    last_alert: AlertLog | None,
+    current_price: Decimal,
+    settings: Settings,
+    ref_time: datetime,
+) -> bool:
+    if last_alert is None:
+        return False
+    cooldown_delta = timedelta(hours=settings.alert_cooldown_hours)
+    within_cooldown = (ref_time - ensure_utc(last_alert.created_at)) < cooldown_delta
+    meaningfully_lower = current_price <= (last_alert.triggered_price - settings.min_price_drop_eur)
+    return bool(within_cooldown and not meaningfully_lower)
 
 
 def evaluate_alert(
@@ -74,8 +121,9 @@ def evaluate_alert(
     *,
     last_alert: AlertLog | None = None,
     now: datetime | None = None,
+    target_price: Decimal | None = None,
 ) -> AlertEvaluation:
-    """Compare a candidate price strictly against real observed history.
+    """Compare a candidate price strictly against real observed history (same offer/basis).
 
     Store-advertised MSRP or 'original_price' fields are deliberately ignored
     so inflated anchor prices cannot trigger fake discount alerts.
@@ -83,6 +131,36 @@ def evaluate_alert(
     ref_time = ensure_utc(now or utcnow())
     current_price = quantize_money(candidate.effective_unit_cost)
     stats = compute_price_stats(snapshots, window_days=30, now=ref_time)
+    clean_target = quantize_money(target_price) if target_price is not None and target_price > ZERO else None
+
+    if clean_target is not None and current_price <= clean_target:
+        savings = (
+            quantize_money(stats.avg_30d - current_price)
+            if stats.avg_30d is not None and stats.avg_30d > current_price
+            else quantize_money(clean_target - current_price)
+        )
+        disc_pct = (
+            quantize_money((savings / stats.avg_30d) * HUNDRED)
+            if stats.avg_30d is not None and stats.avg_30d > ZERO
+            else ZERO
+        )
+        is_low = stats.historical_low is not None and current_price < stats.historical_low
+        cooled = _cooldown_blocks(last_alert, current_price, settings, ref_time)
+        return AlertEvaluation(
+            should_alert=not cooled,
+            reason="cooldown_active" if cooled else "target_price_reached",
+            triggered_price=current_price,
+            baseline_avg_30d=stats.avg_30d,
+            historical_low=stats.historical_low,
+            discount_percent=max(ZERO, disc_pct),
+            savings_amount=max(ZERO, savings),
+            is_historical_low=is_low,
+            target_price=clean_target,
+            shipping_known=candidate.shipping_known,
+            domain=candidate.domain,
+            offer_url=candidate.url,
+            currency=candidate.currency,
+        )
 
     if stats.avg_30d is None or stats.avg_30d <= ZERO:
         return AlertEvaluation(
@@ -94,6 +172,7 @@ def evaluate_alert(
             discount_percent=ZERO,
             savings_amount=ZERO,
             is_historical_low=False,
+            shipping_known=candidate.shipping_known,
             domain=candidate.domain,
             offer_url=candidate.url,
             currency=candidate.currency,
@@ -117,29 +196,27 @@ def evaluate_alert(
             discount_percent=max(ZERO, discount_pct),
             savings_amount=max(ZERO, savings),
             is_historical_low=is_low,
+            shipping_known=candidate.shipping_known,
             domain=candidate.domain,
             offer_url=candidate.url,
             currency=candidate.currency,
         )
 
-    if last_alert is not None:
-        cooldown_delta = timedelta(hours=settings.alert_cooldown_hours)
-        within_cooldown = (ref_time - ensure_utc(last_alert.created_at)) < cooldown_delta
-        meaningfully_lower = current_price <= (last_alert.triggered_price - settings.min_price_drop_eur)
-        if within_cooldown and not meaningfully_lower:
-            return AlertEvaluation(
-                should_alert=False,
-                reason="cooldown_active",
-                triggered_price=current_price,
-                baseline_avg_30d=stats.avg_30d,
-                historical_low=stats.historical_low,
-                discount_percent=discount_pct,
-                savings_amount=savings,
-                is_historical_low=is_low,
-                domain=candidate.domain,
-                offer_url=candidate.url,
-                currency=candidate.currency,
-            )
+    if _cooldown_blocks(last_alert, current_price, settings, ref_time):
+        return AlertEvaluation(
+            should_alert=False,
+            reason="cooldown_active",
+            triggered_price=current_price,
+            baseline_avg_30d=stats.avg_30d,
+            historical_low=stats.historical_low,
+            discount_percent=discount_pct,
+            savings_amount=savings,
+            is_historical_low=is_low,
+            shipping_known=candidate.shipping_known,
+            domain=candidate.domain,
+            offer_url=candidate.url,
+            currency=candidate.currency,
+        )
 
     reason = "historical_low_drop" if is_low else "verified_30d_drop"
     return AlertEvaluation(
@@ -151,6 +228,7 @@ def evaluate_alert(
         discount_percent=discount_pct,
         savings_amount=savings,
         is_historical_low=is_low,
+        shipping_known=candidate.shipping_known,
         domain=candidate.domain,
         offer_url=candidate.url,
         currency=candidate.currency,
@@ -172,42 +250,108 @@ async def send_telegram_alert(
     safe_name = html.escape(product_name)
     safe_domain = html.escape(evaluation.domain)
     safe_url = html.escape(evaluation.offer_url, quote=True)
-    badge = "Historical Low" if evaluation.is_historical_low else "Verified Price Drop"
+    if evaluation.reason == "target_price_reached":
+        badge = "Target Price Reached"
+    elif evaluation.is_historical_low:
+        badge = "Historical Low"
+    else:
+        badge = "Verified Price Drop"
     coupons_line = ""
     if applied_coupons:
         coupons_line = f"\nCoupons: <code>{html.escape(', '.join(applied_coupons))}</code>"
+    ship_label = "Landed cost" if evaluation.shipping_known else "Price (shipping not included)"
+    avg_line = ""
+    if evaluation.baseline_avg_30d is not None:
+        avg_line = (
+            f"\n30d avg: {evaluation.baseline_avg_30d} {evaluation.currency} "
+            f"(-{evaluation.discount_percent}% / -{evaluation.savings_amount} {evaluation.currency})"
+        )
 
     message = (
         f"<b>{badge}</b>\n"
         f"Product: {safe_name}\n"
         f"Store: {safe_domain}\n"
-        f"Net price: <b>{evaluation.triggered_price} {evaluation.currency}</b>\n"
-        f"30d avg: {evaluation.baseline_avg_30d} {evaluation.currency} "
-        f"(-{evaluation.discount_percent}% / -{evaluation.savings_amount} {evaluation.currency})"
+        f"{ship_label}: <b>{evaluation.triggered_price} {evaluation.currency}</b>"
+        f"{avg_line}"
         f"{coupons_line}\n"
         f'<a href="{safe_url}">Open offer</a>'
     )
+    if evaluation.target_price is not None:
+        message += f"\nTarget: {evaluation.target_price} {evaluation.currency}"
 
+    return await _post_telegram(message, settings, disable_preview=False, client=client)
+
+
+async def _post_telegram(
+    text: str,
+    settings: Settings,
+    *,
+    disable_preview: bool,
+    client: httpx.AsyncClient | None = None,
+) -> bool:
     api_url = f"https://api.telegram.org/bot{settings.telegram_bot_token.strip()}/sendMessage"
-    payload = {
+    payload: dict[str, object] = {
         "chat_id": settings.telegram_chat_id.strip(),
-        "text": message,
+        "text": text,
         "parse_mode": "HTML",
-        "disable_web_page_preview": False,
+        "disable_web_page_preview": disable_preview,
     }
-
     owns_client = client is None
     http = client or httpx.AsyncClient(timeout=15.0)
     try:
         resp = await http.post(api_url, json=payload)
+        if resp.status_code == 429:
+            retry_after = 1.0
+            try:
+                data = resp.json()
+                retry_after = float((data.get("parameters") or {}).get("retry_after") or 1.0)
+            except Exception:
+                retry_after = 1.0
+            await asyncio.sleep(min(max(0.0, retry_after), 60.0))
+            resp = await http.post(api_url, json=payload)
         resp.raise_for_status()
         return True
+    except httpx.HTTPStatusError as exc:
+        logger.warning("Telegram delivery failed with HTTP status %s", exc.response.status_code)
+        return False
     except Exception as exc:
-        logger.warning("Telegram alert delivery failed: %s", exc)
+        # Never log exception text containing the bot-token URL.
+        logger.warning("Telegram delivery failed (%s)", type(exc).__name__)
         return False
     finally:
         if owns_client:
             await http.aclose()
+
+
+async def send_consolidated_alert_telegram(
+    entries: list[tuple[AlertEvaluation, list[str]]],
+    product_name: str,
+    settings: Settings,
+    *,
+    client: httpx.AsyncClient | None = None,
+) -> bool:
+    """Send at most one compact Telegram message for all offers triggered in a refresh cycle."""
+    if not settings.telegram_enabled or not entries:
+        return False
+    chosen = entries[:5]
+    any_target = any(ev.reason == "target_price_reached" for ev, _ in chosen)
+    any_low = any(ev.is_historical_low for ev, _ in chosen)
+    badge = "Target Price Reached" if any_target else ("Historical Low Deal" if any_low else "Verified Price Drop")
+    lines = [f"<b>{badge}</b>", f"Product: {html.escape(product_name[:160])}"]
+    for ev, codes in chosen:
+        basis = "landed" if ev.shipping_known else "excl. ship"
+        safe_dom = html.escape(ev.domain)
+        safe_u = html.escape(ev.offer_url, quote=True)
+        line = f'- {ev.triggered_price} {ev.currency} ({basis}) on <a href="{safe_u}">{safe_dom}</a>'
+        if ev.reason == "target_price_reached" and ev.target_price is not None:
+            line += f" (target {ev.target_price})"
+        elif ev.discount_percent > ZERO:
+            line += f" (-{ev.discount_percent}% vs its 30d avg)"
+        if codes:
+            line += f" [coupon {html.escape(', '.join(codes[:2]))}]"
+        lines.append(line)
+    lines.append("Open store page to confirm live checkout price and shipping.")
+    return await _post_telegram("\n".join(lines), settings, disable_preview=True, client=client)
 
 
 async def send_discovery_summary_telegram(
@@ -267,23 +411,4 @@ async def send_discovery_summary_telegram(
             safe_u = html.escape(url, quote=True)
             lines.append(f'- <a href="{safe_u}">{html.escape(url)}</a>')
 
-    api_url = f"https://api.telegram.org/bot{settings.telegram_bot_token.strip()}/sendMessage"
-    payload = {
-        "chat_id": settings.telegram_chat_id.strip(),
-        "text": "\n".join(lines),
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True,
-    }
-
-    owns_client = client is None
-    http = client or httpx.AsyncClient(timeout=15.0)
-    try:
-        resp = await http.post(api_url, json=payload)
-        resp.raise_for_status()
-        return True
-    except Exception as exc:
-        logger.warning("Telegram discovery summary failed: %s", exc)
-        return False
-    finally:
-        if owns_client:
-            await http.aclose()
+    return await _post_telegram("\n".join(lines), settings, disable_preview=True, client=client)

@@ -5,6 +5,7 @@ import ipaddress
 import random
 import socket
 import time
+import urllib.robotparser
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import AsyncIterator
@@ -185,7 +186,7 @@ class AntiBanRateLimiter:
             return state
 
     @asynccontextmanager
-    async def acquire(self, domain: str) -> AsyncIterator[BrowserProfile]:
+    async def acquire(self, domain: str, *, min_delay_sec: float | None = None) -> AsyncIterator[BrowserProfile]:
         state = await self._get_state(domain)
         async with state.lock:
             now = self._clock()
@@ -194,8 +195,13 @@ class AntiBanRateLimiter:
             if state.backoff_until > now:
                 wait_for = max(wait_for, state.backoff_until - now)
 
-            if state.last_finished > 0.0 and self.max_domain_delay_sec > 0.0:
-                jitter_delay = self._rng.uniform(self.min_domain_delay_sec, self.max_domain_delay_sec)
+            if state.last_finished > 0.0:
+                if min_delay_sec is not None:
+                    jitter_delay = max(min_delay_sec, self.min_domain_delay_sec)
+                elif self.max_domain_delay_sec > 0.0:
+                    jitter_delay = self._rng.uniform(self.min_domain_delay_sec, self.max_domain_delay_sec)
+                else:
+                    jitter_delay = 0.0
                 elapsed = now - state.last_finished
                 if elapsed < jitter_delay:
                     wait_for = max(wait_for, jitter_delay - elapsed)
@@ -209,9 +215,35 @@ class AntiBanRateLimiter:
                 finally:
                     state.last_finished = self._clock()
 
+    @asynccontextmanager
+    async def http_acquire(self, domain: str, *, min_delay_sec: float | None = None) -> AsyncIterator[None]:
+        """Per-domain lock/backoff for plain HTTP fetches without holding a browser slot."""
+        state = await self._get_state(domain)
+        async with state.lock:
+            now = self._clock()
+            wait_for = 0.0
+            if state.backoff_until > now:
+                wait_for = max(wait_for, state.backoff_until - now)
+            if state.last_finished > 0.0:
+                if min_delay_sec is not None:
+                    jitter_delay = max(min_delay_sec, self.min_domain_delay_sec)
+                elif self.max_domain_delay_sec > 0.0:
+                    jitter_delay = self._rng.uniform(self.min_domain_delay_sec, self.max_domain_delay_sec)
+                else:
+                    jitter_delay = 0.0
+                elapsed = now - state.last_finished
+                if elapsed < jitter_delay:
+                    wait_for = max(wait_for, jitter_delay - elapsed)
+            if wait_for > 0.0:
+                await self._sleep(wait_for)
+            try:
+                yield
+            finally:
+                state.last_finished = self._clock()
+
     async def record_block(self, domain: str, status_code: int) -> float:
-        """Apply exponential backoff when a site responds with 429 or 403."""
-        if status_code not in {403, 429}:
+        """Apply exponential backoff when a site responds with 403, 429 or 503 bot challenge."""
+        if status_code not in {403, 429, 503}:
             return 0.0
         state = await self._get_state(domain)
         state.failure_count += 1
@@ -231,3 +263,109 @@ class AntiBanRateLimiter:
         base = self.backoff_base_sec * (2 ** max(0, attempt - 1))
         jitter = self._rng.uniform(0.0, max(1.0, base * 0.2)) if base > 0 else 0.0
         return min(self.max_backoff_sec, base + jitter)
+
+
+_ROBOTS_AGENT = "PriceArbiter"
+_LOCAL_SUBRESOURCE_HOSTS = frozenset(
+    {"localhost", "ip6-localhost", "core-engine", "searxng", "browserless", "host.docker.internal"}
+)
+
+
+def is_safe_subresource_url(url: str) -> bool:
+    """Fast synchronous guard to stop browser subresources hitting internal services."""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    if parsed.scheme in {"data:", "blob:", "about:"} or url.startswith(("data:", "blob:", "about:")):
+        return True
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in _LOCAL_SUBRESOURCE_HOSTS or host.endswith((".local", ".internal", ".localhost")):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        return not _is_disallowed_ip(ip)
+    except ValueError:
+        return True
+
+
+@dataclass
+class _RobotsEntry:
+    parser: urllib.robotparser.RobotFileParser | None
+    checked_at: float
+    ttl_sec: float
+    crawl_delay: float | None
+
+
+class RobotsPolicy:
+    """RFC 9309 robots.txt policy cached per origin in memory (24h on success, shorter on 5xx)."""
+
+    def __init__(self, *, cache_ttl_sec: float = 86_400.0, clock_fn=time.monotonic) -> None:
+        self.cache_ttl_sec = cache_ttl_sec
+        self._clock = clock_fn
+        self._cache: dict[str, _RobotsEntry] = {}
+
+    @staticmethod
+    def _origin(url: str) -> str:
+        p = urlparse(url)
+        return f"{p.scheme}://{p.netloc.lower()}"
+
+    async def check(self, url: str, *, enabled: bool = True) -> tuple[bool, float | None]:
+        """Return (allowed, crawl_delay_sec). User-driven/extension captures bypass this at API level."""
+        if not enabled:
+            return True, None
+        origin = self._origin(url)
+        now = self._clock()
+        entry = self._cache.get(origin)
+        if entry is None or (now - entry.checked_at) >= entry.ttl_sec:
+            entry = await self._fetch(origin)
+            self._cache[origin] = entry
+        allowed = True
+        if entry.parser is not None:
+            allowed = bool(entry.parser.can_fetch(_ROBOTS_AGENT, url))
+        return allowed, entry.crawl_delay
+
+    async def _fetch(self, origin: str) -> _RobotsEntry:
+        import httpx
+
+        now = self._clock()
+        robots_url = f"{origin}/robots.txt"
+        rp = urllib.robotparser.RobotFileParser()
+        try:
+            async with httpx.AsyncClient(timeout=8.0, follow_redirects=False, headers={"User-Agent": f"{_ROBOTS_AGENT}/1.1"}) as client:
+                # Manual redirect hops with SSRF revalidation.
+                cur = robots_url
+                resp = None
+                for _ in range(3):
+                    validate_remote_url(cur, resolve_dns=True)
+                    resp = await client.get(cur)
+                    if resp.status_code in {301, 302, 303, 307, 308} and resp.headers.get("location"):
+                        from urllib.parse import urljoin
+
+                        cur = urljoin(cur, resp.headers["location"])
+                        continue
+                    break
+                if resp is None:
+                    return _RobotsEntry(None, now, 300.0, None)
+                if resp.status_code == 404 or (400 <= resp.status_code < 500 and resp.status_code not in {401, 403, 429}):
+                    # RFC 9309: 4xx means no robots restrictions available.
+                    return _RobotsEntry(None, now, self.cache_ttl_sec, None)
+                if resp.status_code in {401, 403}:
+                    # Explicit access restriction on robots.txt -> conservative disallow.
+                    rp.parse(["User-agent: *", "Disallow: /"])
+                    return _RobotsEntry(rp, now, 3600.0, None)
+                if resp.status_code >= 500 or resp.status_code == 429:
+                    rp.parse(["User-agent: *", "Disallow: /"])
+                    return _RobotsEntry(rp, now, 600.0, None)
+                text = resp.text[:512_000]
+                rp.parse(text.splitlines())
+                delay = rp.crawl_delay(_ROBOTS_AGENT)
+                if delay is None:
+                    delay = rp.crawl_delay("*")
+                delay_f = min(float(delay), 300.0) if delay is not None else None
+                return _RobotsEntry(rp, now, self.cache_ttl_sec, delay_f)
+        except Exception:
+            rp.parse(["User-agent: *", "Disallow: /"])
+            return _RobotsEntry(rp, now, 300.0, None)

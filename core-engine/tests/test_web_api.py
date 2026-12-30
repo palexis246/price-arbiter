@@ -129,7 +129,7 @@ async def test_dashboard_and_api_end_to_end(app_instance, db_engine):
         # Add coupon
         cp = await client.post(
             f"/api/products/{pid}/coupons",
-            json={"domain": "shop.example", "code": "SAVE10", "discount_type": "fixed", "discount_value": "10.00"},
+            json={"domain": "shop.example", "code": "SAVE10", "discount_type": "fixed", "discount_value": "10.00", "verified": True},
         )
         assert cp.status_code == 201
 
@@ -217,7 +217,7 @@ async def test_manual_offer_price_endpoint_and_preservation(app_instance):
         )
         assert gb_resp.status_code == 201
         assert gb_resp.json()["ships_from_country"] == "GB"
-        assert gb_resp.json()["estimated_vat"] == "2.20"
+        assert gb_resp.json()["estimated_vat"] == "3.30"  # 22% on 10 + 3 duty + 2 UHF
         assert gb_resp.json()["best_offer"]["domain"] == "games-island.eu"
 
         # Refresh skips manual_entry offers so user-verified prices are preserved
@@ -381,7 +381,9 @@ async def test_store_rule_delete_background_refresh_and_decimal_multi_unit_tip(a
 
         grid = await client.get("/partials/products")
         assert grid.status_code == 200
-        assert "Buy 2 to drop unit cost to 9.99" in grid.text
+        # API exposes the tip; card banner stays clean and only appears for >=5% unit savings.
+        assert prod["multi_unit_tip"]["effective_unit_cost"] == "9.99"
+        assert "Buy 2 to drop unit cost to 9.99" not in grid.text
 
         # Tab query preserves active tab on HTMX reload
         detail = await client.get(f"/partials/products/{pid}/detail", params={"tab": "offers"})

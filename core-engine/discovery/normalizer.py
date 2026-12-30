@@ -201,13 +201,85 @@ def validate_gtin(raw: str | None) -> str | None:
     return None
 
 
+def validate_numeric_gtin(raw: str | None) -> str | None:
+    """Return only checksum-valid numeric GTIN-8/12/13/14 codes (never MPN strings)."""
+    if not raw:
+        return None
+    digits_only = re.sub(r"[\s-]+", "", str(raw).strip())
+    if _NUMERIC_GTIN_RE.match(digits_only) and _has_valid_gtin_checksum(digits_only):
+        return digits_only
+    return None
+
+
+def looks_like_gtin_text(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    m = re.fullmatch(r"\s*(\d{8}(?:\d{4,6})?)\s*", str(raw))
+    return validate_numeric_gtin(m.group(1)) if m else None
+
+
+_TITLE_SUFFIX_RE = re.compile(r"\s+(?:[-|:]|\u00b7)\s+[^-|:]{2,60}$")
+
+
+def clean_store_title(title: str) -> str:
+    """Strip common shop-name tails from merchant titles without cutting model codes."""
+    cleaned = _SPACE_RE.sub(" ", (title or "").strip())
+    for _ in range(2):
+        m = re.match(r"^(.*\S)\s+:\s+Amazon\.[^:]{2,8}.*$", cleaned, re.IGNORECASE)
+        if m:
+            cleaned = m.group(1).strip()
+            continue
+        m2 = re.match(r"^(.*\S)\s+(?:[-|]|\u00b7)\s+(?:Amazon\.[^\s]{2,10}|eBay|.*\bShop\b.*)$", cleaned, re.IGNORECASE)
+        if m2 and len(m2.group(1)) >= 8:
+            cleaned = m2.group(1).strip()
+            continue
+        break
+    return cleaned[:300]
+
+
+def title_from_url_slug(url: str) -> str:
+    from urllib.parse import unquote, urlparse
+
+    parsed = urlparse(url or "")
+    segments = [unquote(s) for s in (parsed.path or "").split("/") if s and s not in {"dp", "gp", "product", "products", "itm", "en", "it", "de", "fr", "es"}]
+    chosen = ""
+    for seg in reversed(segments):
+        if re.fullmatch(r"[A-Z0-9]{10}|\d{5,15}", seg, re.IGNORECASE):
+            continue
+        chosen = seg
+        break
+    if not chosen:
+        return ""
+    chosen = re.sub(r"\.(?:html?|php|aspx?)$", "", chosen, flags=re.IGNORECASE)
+    words = re.sub(r"[-_+]+", " ", chosen).strip()
+    return deterministic_normalize_name(words) if len(words) >= 3 else ""
+
+
 def _is_faithful_rename(raw_name: str, candidate: str) -> bool:
+    if looks_like_gtin_text(raw_name):
+        return len(candidate.strip()) >= 4 and any(ch.isalpha() for ch in candidate)
     raw_tokens = {t.lower() for t in _TOKEN_RE.findall(raw_name)}
     cand_tokens = {t.lower() for t in _TOKEN_RE.findall(candidate)}
     if not raw_tokens or not cand_tokens:
         return False
     overlap = len(raw_tokens & cand_tokens)
     return (overlap / len(raw_tokens)) >= 0.4
+
+
+def canonical_title_from_samples(sample_titles: list[str] | None) -> str | None:
+    """Deterministic consensus title from matched merchant listings (median-length, clean)."""
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in sample_titles or []:
+        c = clean_store_title(raw)
+        alpha_tokens = [t for t in _TOKEN_RE.findall(c) if any(ch.isalpha() for ch in t)]
+        if c and len(alpha_tokens) >= 2 and c.lower() not in seen and not looks_like_gtin_text(c):
+            seen.add(c.lower())
+            cleaned.append(c[:220])
+    if not cleaned:
+        return None
+    cleaned.sort(key=lambda s: (len(s), len(s.split())))
+    return cleaned[len(cleaned) // 2]
 
 
 async def normalize_product_name(
@@ -219,8 +291,17 @@ async def normalize_product_name(
     sample_titles: list[str] | None = None,
 ) -> tuple[str, str | None, str | None]:
     """Normalize a product name using LLM when enabled, falling back safely to rules."""
-    fallback_name = deterministic_normalize_name(raw_name)
-    clean_identifier = validate_gtin(identifier) or (identifier.strip() if identifier and identifier.strip() else None)
+    raw_gtin = looks_like_gtin_text(raw_name)
+    fallback_name = f"EAN {raw_gtin}" if raw_gtin else deterministic_normalize_name(raw_name)
+    clean_identifier = (
+        raw_gtin
+        or validate_gtin(identifier)
+        or (identifier.strip() if identifier and identifier.strip() else None)
+    )
+    if raw_gtin and sample_titles:
+        consensus = canonical_title_from_samples(sample_titles)
+        if consensus:
+            fallback_name = consensus
     if not llm_client.enabled:
         return fallback_name, clean_identifier, None
 

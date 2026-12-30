@@ -64,6 +64,7 @@ def test_sale_coupon_blocking_respects_store_knowledge():
         code="EXTRA10",
         discount_type="percent",
         discount_value=Decimal("10"),
+        verified=True,
     )
 
     blocked_rule = {"alpha.example": StoreKnowledge(domain="alpha.example", coupons_stackable_with_sales=False)}
@@ -77,6 +78,22 @@ def test_sale_coupon_blocking_respects_store_knowledge():
     assert res_allowed.best_for_target_qty is not None
     assert res_allowed.best_for_target_qty.applied_coupons == ["EXTRA10"]
     assert res_allowed.best_for_target_qty.total_cost == Decimal("95.00")
+
+
+def test_unverified_coupon_is_never_applied():
+    offer = Offer(
+        id=1, product_id=1, url="https://unv.example/p", domain="unv.example",
+        unit_price=Decimal("100.00"), converted_unit_price=Decimal("100.00"),
+        shipping_cost=Decimal("0.00"), converted_shipping_cost=Decimal("0.00"), in_stock=True,
+    )
+    coupon = Coupon(
+        id=1, product_id=1, domain="unv.example", code="UNVER10",
+        discount_type="percent", discount_value=Decimal("10"), verified=False,
+    )
+    res = optimize_offers([offer], [coupon], {}, _prefs(), max_extra_qty=0)
+    assert res.best_for_target_qty is not None
+    assert res.best_for_target_qty.total_cost == Decimal("100.00")
+    assert res.best_for_target_qty.applied_coupons == []
 
 
 def test_free_shipping_threshold_pre_vs_post_discount():
@@ -99,6 +116,7 @@ def test_free_shipping_threshold_pre_vs_post_discount():
         code="SAVE15",
         discount_type="fixed",
         discount_value=Decimal("15.00"),
+        verified=True,
     )
 
     # Pre-discount: 60 >= 50 => free shipping kept (45 + 0 = 45)
@@ -174,15 +192,15 @@ def test_stackable_coupon_permutation_picks_best_total():
     coupons = [
         Coupon(
             id=1, product_id=1, domain="combo.example", code="PCT10",
-            discount_type="percent", discount_value=Decimal("10"), stackable=True,
+            discount_type="percent", discount_value=Decimal("10"), stackable=True, verified=True,
         ),
         Coupon(
             id=2, product_id=1, domain="combo.example", code="FIX20",
-            discount_type="fixed", discount_value=Decimal("20.00"), stackable=True,
+            discount_type="fixed", discount_value=Decimal("20.00"), stackable=True, verified=True,
         ),
         Coupon(
             id=3, product_id=1, domain="combo.example", code="EXPIRED",
-            discount_type="fixed", discount_value=Decimal("100.00"), expires_at=now - timedelta(days=1),
+            discount_type="fixed", discount_value=Decimal("100.00"), expires_at=now - timedelta(days=1), verified=True,
         ),
     ]
     # Best order: PCT10 first (200 - 20 = 180), then FIX20 (180 - 20 = 160) + 10 ship = 170.
@@ -226,7 +244,8 @@ def test_currency_cross_rate_and_customs_estimates():
 
     cn_to_it = estimate_import_charges(Decimal("200"), Decimal("20"), "CN", "IT", vat_included=False)
     assert cn_to_it.estimated_duty == Decimal("8.80")
-    assert cn_to_it.estimated_vat == Decimal("50.34")
+    assert cn_to_it.handling_fee == Decimal("2.00")
+    assert cn_to_it.estimated_vat == Decimal("50.78")  # 22% on 200+20+8.80+2.00 UHF (EU Guidance 5 Oct 2026 sec. 9.2)
 
 
 def test_unscraped_zero_price_offer_is_excluded():
@@ -317,7 +336,9 @@ def test_origin_inference_deposit_detection_and_eu_queries(session):
             dest_country="IT",
         )
         assert loc["origin_country"] == "GB"
-        assert loc["estimated_vat"] == Decimal("4.40")  # 22% IT VAT on 20.00 EUR
+        assert loc["estimated_duty"] == Decimal("3.00")  # Regulation (EU) 2026/382: EUR 3 fixed duty line <=150 EUR
+        assert loc["estimated_handling_fee"] == Decimal("2.00")  # EUR 2 UHF per line from 1 Nov 2026
+        assert loc["estimated_vat"] == Decimal("5.50")  # 22% IT VAT on (20 goods + 3 duty + 2 UHF)
 
     asyncio.run(_check_tax())
 

@@ -201,9 +201,20 @@
     <span class="hint">Leave shipping blank if TBD</span>
   </div>
 
+  <input id="gtin-value" type="hidden">
+  <input id="mpn-value" type="hidden">
+  <div id="gtin-label" class="hint" style="margin-top:6px;"></div>
+
+  <div class="meta-row">
+    <label class="check-label" for="discover-check">
+      <input id="discover-check" type="checkbox" checked>
+      Also find other stores
+    </label>
+  </div>
+
   <div class="actions">
-    <button id="save-btn" type="button">Send Offer</button>
-    <button id="track-new-btn" type="button" title="Track this page as a new product and attach its offer">Track New</button>
+    <button id="save-btn" type="button" title="Attach this observed price to the selected tracked product">Save price</button>
+    <button id="track-new-btn" type="button" title="Track this page and attach the price shown in your browser">Track this page</button>
   </div>
   <div id="status"></div>
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import re
 from typing import Any
 
 import httpx
@@ -14,7 +15,7 @@ from config import Settings
 from database import clear_product_knowledge, index_knowledge_chunk, search_product_knowledge
 from discovery.global_finder import GlobalFinder
 from models import AskResponse, DossierSchema, Product, ProductDossier, utcnow
-from scrapers.anti_ban import UnsafeURLError, validate_remote_url
+from scrapers.anti_ban import RobotsPolicy, UnsafeURLError, validate_remote_url
 from scrapers.fallback_llm import LLMClient, TokenBudgetExceededError
 
 logger = logging.getLogger(__name__)
@@ -58,26 +59,57 @@ def extract_article_text(html: str) -> str:
     return (extracted or "").strip()
 
 
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_HANDLE_RE = re.compile(r"(?<!\w)@[A-Za-z0-9_]{3,30}\b")
+_TDM_OPTOUT_META_RE = re.compile(
+    r'<meta[^>]+name=["\'](?:robots|googlebot)["\'][^>]+content=["\'][^"\']*(?:noai|noimageai|nosnippet)',
+    re.IGNORECASE,
+)
+
+
+def strip_personal_data(text: str) -> str:
+    """Remove author emails and social handles before FTS indexing and LLM prompts (GDPR data minimisation)."""
+    cleaned = _EMAIL_RE.sub("[contact removed]", text or "")
+    cleaned = _HANDLE_RE.sub("[user]", cleaned)
+    return cleaned
+
+
+def html_allows_text_mining(html_bytes: bytes, headers: dict[str, str] | None = None) -> bool:
+    hdr_robots = ""
+    if headers:
+        hdr_robots = str(headers.get("x-robots-tag") or headers.get("X-Robots-Tag") or "").lower()
+    if any(tok in hdr_robots for tok in ("noai", "noimageai")):
+        return False
+    sample = html_bytes[:60_000].decode("utf-8", errors="ignore")
+    return not bool(_TDM_OPTOUT_META_RE.search(sample))
+
+
 async def _download_bounded(
     url: str,
     *,
     max_bytes: int,
     client: httpx.AsyncClient,
 ) -> tuple[bytes, str]:
-    safe_url = await asyncio.to_thread(validate_remote_url, url, resolve_dns=True)
-    async with client.stream("GET", safe_url, follow_redirects=True) as resp:
-        resp.raise_for_status()
-        # Verify final URL after redirects is still public
-        await asyncio.to_thread(validate_remote_url, str(resp.url), resolve_dns=True)
-        content_type = resp.headers.get("content-type", "").lower()
-        chunks: list[bytes] = []
-        total = 0
-        async for part in resp.aiter_bytes():
-            total += len(part)
-            if total > max_bytes:
-                raise ValueError(f"Remote resource exceeds {max_bytes} byte limit")
-            chunks.append(part)
-        return b"".join(chunks), content_type
+    from urllib.parse import urljoin
+
+    cur = url
+    for _hop in range(6):
+        safe_url = await asyncio.to_thread(validate_remote_url, cur, resolve_dns=True)
+        async with client.stream("GET", safe_url, follow_redirects=False) as resp:
+            if resp.status_code in {301, 302, 303, 307, 308} and resp.headers.get("location"):
+                cur = urljoin(safe_url, resp.headers["location"])
+                continue
+            resp.raise_for_status()
+            content_type = resp.headers.get("content-type", "").lower()
+            chunks: list[bytes] = []
+            total = 0
+            async for part in resp.aiter_bytes():
+                total += len(part)
+                if total > max_bytes:
+                    raise ValueError(f"Remote resource exceeds {max_bytes} byte limit")
+                chunks.append(part)
+            return b"".join(chunks), content_type
+    raise ValueError("Too many redirects while downloading source")
 
 
 class DossierBuilder:
@@ -92,6 +124,7 @@ class DossierBuilder:
         self.settings = settings
         self.llm_client = llm_client or LLMClient(settings)
         self.finder = finder or GlobalFinder(settings, llm_client=self.llm_client)
+        self.robots_policy = RobotsPolicy()
 
     async def build_dossier(
         self,
@@ -120,7 +153,7 @@ class DossierBuilder:
         corpus_sections: list[str] = []
 
         for doc in collected:
-            text = doc.get("content", "").strip()
+            text = strip_personal_data(doc.get("content", "")).strip()
             if not text:
                 continue
             title = doc.get("title", "Source")
@@ -216,6 +249,9 @@ class DossierBuilder:
             for item in pdf_results[:2]:
                 url = item["url"]
                 try:
+                    allowed, _ = await self.robots_policy.check(url, enabled=self.settings.respect_robots_txt)
+                    if not allowed:
+                        continue
                     raw_bytes, ctype = await _download_bounded(
                         url,
                         max_bytes=self.settings.max_pdf_bytes,
@@ -247,12 +283,17 @@ class DossierBuilder:
                 if url.lower().endswith(".pdf"):
                     continue
                 try:
+                    allowed, _ = await self.robots_policy.check(url, enabled=self.settings.respect_robots_txt)
+                    if not allowed:
+                        continue
                     raw_bytes, ctype = await _download_bounded(
                         url,
                         max_bytes=self.settings.max_html_bytes,
                         client=http,
                     )
                     if "html" not in ctype and "text" not in ctype:
+                        continue
+                    if not html_allows_text_mining(raw_bytes):
                         continue
                     text = await asyncio.to_thread(
                         extract_article_text, raw_bytes.decode("utf-8", errors="ignore")

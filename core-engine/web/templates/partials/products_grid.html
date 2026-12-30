@@ -1,116 +1,93 @@
 {% if not products %}
-<div class="col-span-full bg-slate-900/70 border border-slate-800 border-dashed rounded-2xl p-12 text-center space-y-2 anim-card">
-  <div class="w-10 h-10 mx-auto rounded-xl bg-slate-800/80 flex items-center justify-center text-slate-400">
+<div class="col-span-full bg-slate-900/60 border border-slate-800 border-dashed rounded-2xl p-10 text-center space-y-2 anim-card">
+  <div class="w-10 h-10 mx-auto rounded-xl bg-slate-800/80 flex items-center justify-center text-emerald-300">
     <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75">
-      <path stroke-linecap="round" stroke-linejoin="round" d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 013 19.875v-6.75zM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V8.625zM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V4.125z" />
+      <path stroke-linecap="round" stroke-linejoin="round" d="M7 12l3-3 3 3m0 0l-3-3m3 3v6M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
     </svg>
   </div>
   <p class="text-sm font-medium text-slate-200">No products tracked yet</p>
-  <p class="text-xs text-slate-400">Enter a product name or EAN above to start tracking landed prices.</p>
+  <p class="text-xs text-slate-400 max-w-sm mx-auto">Paste a store link, EAN barcode, or product name above. We compare real landed prices across stores and watch for genuine drops.</p>
 </div>
 {% else %}
 {% for p in products %}
 <article
-  class="anim-card bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col justify-between gap-4 hover:border-emerald-400/35 hover:-translate-y-0.5 hover:shadow-xl hover:shadow-black/30 transition duration-200"
-  style="animation-delay: {{ loop.index0 * 55 }}ms;"
+  data-card-id="{{ p.id }}"
+  data-below-target="{% if p.target_price and p.best_offer and (p.best_offer.effective_unit_cost | float) <= (p.target_price | float) %}1{% else %}0{% endif %}"
+  class="anim-card bg-slate-900/85 border border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3.5 hover:border-emerald-400/35 hover:bg-slate-900 transition duration-200 cursor-pointer"
+  style="animation-delay: {{ loop.index0 * 40 }}ms;"
+  onclick="openProductDetail({{ p.id }})"
 >
   <div class="space-y-3">
-    <!-- Top row: title + price hero -->
-    <div class="flex items-start justify-between gap-3">
-      <div class="min-w-0">
-        <h3 class="text-base font-semibold text-slate-100 leading-snug truncate" title="{% if p.original_query and p.original_query != p.name %}{{ p.name }} (searched: {{ p.original_query }}){% else %}{{ p.name }}{% endif %}">{{ p.name }}</h3>
-        <div class="flex flex-wrap items-center gap-1.5 mt-1.5 text-[11px] font-mono text-slate-400">
-          <span class="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800/80">{{ p.postal_code }}/{{ p.country_code }}</span>
-          <span class="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800/80">qty {{ p.target_qty }}</span>
-          <span class="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800/80">{{ p.priced_count }}/{{ p.offers_count }} priced</span>
-          {% if p.is_pending or p.is_refreshing %}
-          <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-400/10 border border-emerald-400/30 text-emerald-300">
-            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 pulse-dot"></span>
-            {{ "Discovering..." if p.is_pending else "Refreshing..." }}
-          </span>
+    <div class="flex items-start justify-between gap-4">
+      <div class="min-w-0 flex-1">
+        <button
+          type="button"
+          onclick="event.stopPropagation(); openProductDetail({{ p.id }})"
+          class="text-left text-sm sm:text-base font-semibold text-slate-100 leading-snug hover:text-emerald-200 transition line-clamp-2"
+          title="{{ p.name }}"
+        >{{ p.name }}</button>
+        <div class="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1 text-[11px] text-slate-500">
+          {% if p.best_offer %}
+          <span class="font-mono text-slate-400">{{ p.best_offer.domain }}</span>
+          <span>&middot;</span>
+          <span>{{ p.eligible_offer_count or p.priced_count }} {{ 'offer' if (p.eligible_offer_count or p.priced_count) == 1 else 'offers' }}</span>
+          {% else %}
+          <span>Destination {{ p.postal_code }}/{{ p.country_code }}</span>
+          {% endif %}
+          {% if p.target_qty > 1 %}
+          <span>&middot; qty {{ p.target_qty }}</span>
           {% endif %}
         </div>
       </div>
 
       {% if p.best_offer %}
       <div class="text-right shrink-0">
-        <div class="text-2xl font-mono font-bold tracking-tight text-emerald-400">
+        <div class="text-xl sm:text-2xl font-mono font-bold tracking-tight {% if p.best_offer.shipping_known %}text-emerald-300{% else %}text-slate-100{% endif %}">
           {{ p.best_offer.total_cost }}<span class="text-xs font-normal text-slate-400 ml-1">{{ p.currency }}</span>
         </div>
-        <div class="flex items-center justify-end gap-1.5 mt-0.5">
-          {% if p.is_historical_low and p.sparkline | length >= 2 %}
-          <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-400/15 text-emerald-300 border border-emerald-400/30">Low</span>
+        <div class="text-[10px] font-mono mt-0.5 {% if p.best_offer.shipping_known %}text-slate-400{% else %}text-amber-300{% endif %}">
+          {% if p.best_offer.shipping_known %}{{ 'incl. shipping' if p.best_offer.estimated_duty == '0.00' and p.best_offer.estimated_vat == '0.00' and p.best_offer.estimated_handling_fee == '0.00' else 'incl. ship & est. taxes' }}{% else %}+ ship TBD{% endif %}
+        </div>
+        <div class="flex items-center justify-end gap-1.5 mt-1">
+          {% if p.is_historical_low %}
+          <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-400/15 text-emerald-300">30d low</span>
+          {% elif p.discount_vs_avg_30d_pct and (p.discount_vs_avg_30d_pct | float) >= 3 %}
+          <span class="text-[11px] font-mono text-emerald-300/90">-{{ p.discount_vs_avg_30d_pct }}%</span>
           {% endif %}
-          {% if p.discount_vs_avg_30d_pct and (p.discount_vs_avg_30d_pct | float) > 0 %}
-          <span class="text-xs font-mono text-emerald-300">-{{ p.discount_vs_avg_30d_pct }}% vs 30d</span>
+          {% if p.target_price %}
+          <span class="text-[10px] font-mono text-slate-500" title="Your target unit price">Target {{ p.target_price }}</span>
           {% endif %}
         </div>
       </div>
       {% else %}
-      <div class="text-xs font-mono px-2.5 py-1 rounded-lg bg-slate-950 border {% if p.is_pending %}border-amber-700/50 text-amber-300{% else %}border-slate-800 text-slate-400{% endif %} shrink-0">
-        {% if p.is_pending %}
-        Discovering...
-        {% elif p.offers_count > 0 and p.priced_count == 0 %}
-        No prices yet
-        {% else %}
-        Pending data
-        {% endif %}
+      <div class="text-xs font-mono px-2.5 py-1.5 rounded-lg bg-slate-950 border {% if p.is_pending or p.is_refreshing %}border-emerald-500/30 text-emerald-300{% else %}border-slate-800 text-slate-400{% endif %} shrink-0">
+        {% if p.is_pending or p.is_refreshing %}Checking...{% elif p.offers_count > 0 %}Ship/manual TBD{% else %}Searching...{% endif %}
       </div>
       {% endif %}
     </div>
 
-    <!-- Winning offer strip + inline animated SVG sparkline -->
     {% if p.best_offer %}
-    <div class="bg-slate-950/90 border border-slate-800/80 rounded-xl p-3 flex items-center justify-between gap-3">
-      <div class="min-w-0 flex-1 space-y-1">
-        <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-          <a href="{{ p.best_offer.url }}" target="_blank" rel="noopener noreferrer" class="font-mono font-medium text-emerald-300 hover:underline truncate">
-            {{ p.best_offer.domain }}
-          </a>
-          {% if p.best_offer.ships_from_country %}
-          <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-400">{{ p.best_offer.ships_from_country }}</span>
-          {% endif %}
-          {% if p.best_offer.detected_language %}
-          <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-950/60 border border-sky-800/60 text-sky-300">{{ p.best_offer.detected_language }}</span>
-          {% endif %}
-          {% if p.best_offer.raw_currency and p.best_offer.raw_currency != p.currency %}
-          <span class="text-[11px] font-mono text-slate-500">{{ p.best_offer.raw_unit_price }} {{ p.best_offer.raw_currency }}</span>
-          {% endif %}
-        </div>
-        <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono text-slate-400">
-          <span>Items {{ p.best_offer.goods_subtotal }}</span>
-          {% if p.best_offer.shipping_known %}
-          <span>Ship {{ p.best_offer.shipping_cost }}</span>
-          {% else %}
-          <span class="text-amber-300/90" title="Shipping not stated on store page">Ship TBD</span>
-          {% endif %}
-          <span>Tax {{ p.best_offer.estimated_vat }}/{{ p.best_offer.estimated_duty }}</span>
-          {% if (p.best_offer.discount_total | float) > 0 %}
-          <span class="text-emerald-300">-{{ p.best_offer.discount_total }}</span>
-          {% endif %}
-        </div>
-        <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
-          <span class="px-1.5 py-0.5 rounded text-[10px] font-mono border {% if p.best_offer.confidence_tier in ['verified_manual', 'high'] %}bg-emerald-400/10 border-emerald-400/30 text-emerald-300{% elif p.best_offer.confidence_tier == 'low' %}bg-rose-950/50 border-rose-800/60 text-rose-300{% else %}bg-slate-900 border-slate-700/80 text-slate-300{% endif %}">
-            {{ p.best_offer.confidence_label }}
-          </span>
-          {% if p.best_offer.is_cross_customs_ship_unknown %}
-          <span class="px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-700/60 text-amber-300 text-[10px] font-mono" title="Non-EU offer: international shipping and carrier clearance fee are not included yet">Int'l ship + fee TBD</span>
-          {% endif %}
-          {% if p.best_offer.is_stale %}
-          <span class="px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-700/60 text-amber-300 text-[10px] font-mono">Stale &gt;24h</span>
-          {% endif %}
-          {% if 'price_outlier_check_variant' in p.best_offer.notes %}
-          <span class="px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-700/60 text-amber-300 text-[10px] font-mono">Check variant</span>
-          {% endif %}
-        </div>
+    <div class="flex items-center justify-between gap-3 pt-0.5">
+      <div class="min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+        {% if p.buy_advice %}
+        <span class="text-[11px] px-2 py-0.5 rounded-md border font-medium {% if p.buy_advice.tone == 'good' %}bg-emerald-400/10 border-emerald-400/25 text-emerald-300{% elif p.buy_advice.tone == 'warn' %}bg-amber-400/10 border-amber-400/25 text-amber-200{% else %}bg-slate-950/80 border-slate-800 text-slate-300{% endif %}" title="{{ p.buy_advice.detail }}">
+          {{ p.buy_advice.label }}
+        </span>
+        {% endif %}
+        {% if p.best_offer.shipping_known and p.best_offer.shipping_cost != '0.00' %}
+        <span class="text-[11px] font-mono text-slate-500">ship {{ p.best_offer.shipping_cost }}</span>
+        {% endif %}
+        {% if p.best_offer.gtin_verified %}
+        <span class="text-[10px] font-mono text-emerald-300/80" title="Merchant barcode matches target GTIN">EAN match</span>
+        {% endif %}
       </div>
 
       {% if p.sparkline | length >= 2 %}
       {% set smin = p.sparkline | min %}
       {% set smax = p.sparkline | max %}
       {% set span = (smax - smin) if smax > smin else 1 %}
-      {% set step = 104.0 / (p.sparkline | length - 1) %}
-      <svg viewBox="0 0 112 36" class="w-28 h-9 shrink-0" aria-label="Price trend sparkline">
+      {% set step = 100.0 / (p.sparkline | length - 1) %}
+      <svg viewBox="0 0 108 30" class="w-24 h-7 shrink-0 opacity-90" aria-label="Price trend sparkline">
         <polyline
           fill="none"
           stroke="#34d399"
@@ -118,7 +95,7 @@
           stroke-linecap="round"
           stroke-linejoin="round"
           class="spark-line"
-          points="{% for v in p.sparkline %}{{ '%.1f' % (4 + loop.index0 * step) }},{{ '%.1f' % (30 - ((v - smin) / span) * 24) }}{% if not loop.last %} {% endif %}{% endfor %}"
+          points="{% for v in p.sparkline %}{{ '%.1f' % (4 + loop.index0 * step) }},{{ '%.1f' % (25 - ((v - smin) / span) * 20) }}{% if not loop.last %} {% endif %}{% endfor %}"
         />
       </svg>
       {% endif %}
@@ -127,62 +104,61 @@
     {% if p.best_offer.applied_coupons %}
     <div class="flex flex-wrap gap-1.5">
       {% for code in p.best_offer.applied_coupons %}
-      <span class="px-2 py-0.5 rounded-md text-[11px] font-mono bg-emerald-400/10 border border-emerald-400/30 text-emerald-300">{{ code }}</span>
+      <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-400/10 border border-emerald-400/20 text-emerald-300" title="Verified coupon included in price">{{ code }} applied</span>
       {% endfor %}
     </div>
     {% endif %}
 
-    {% if p.multi_unit_tip %}
-    <div class="text-xs text-amber-300 bg-amber-950/35 border border-amber-800/50 rounded-xl px-3 py-1.5 font-mono">
-      Buy {{ p.multi_unit_tip.quantity }} to drop unit cost to {{ p.multi_unit_tip.effective_unit_cost }} {{ p.currency }}
+    {% if p.multi_unit_tip and p.best_offer and (p.multi_unit_tip.effective_unit_cost | float) <= (p.best_offer.effective_unit_cost | float) * 0.95 %}
+    <div class="text-[11px] text-amber-200/90 bg-amber-950/25 border border-amber-800/30 rounded-lg px-2.5 py-1.5 font-mono">
+      Buy {{ p.multi_unit_tip.quantity }} to drop unit cost to {{ p.multi_unit_tip.effective_unit_cost }} {{ p.currency }} on {{ p.multi_unit_tip.domain }}
     </div>
     {% endif %}
     {% endif %}
 
-    {% if p.blocked_count > 0 %}
+    {% if p.is_pending or p.is_refreshing %}
+    <div class="flex items-center gap-2 text-[11px] text-emerald-300/90">
+      <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 pulse-dot"></span>
+      Searching stores and checking live prices...
+    </div>
+    {% elif p.monitoring_paused %}
+    <div class="text-[11px] text-slate-500">Monitoring paused</div>
+    {% elif p.blocked_count > 0 %}
     <button
       type="button"
-      hx-get="/partials/products/{{ p.id }}/detail"
-      hx-target="#detail-panel"
-      hx-swap="innerHTML"
-      class="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-400 hover:text-amber-300 transition"
+      onclick="event.stopPropagation(); openProductDetail({{ p.id }}, 'offers')"
+      class="text-left text-[11px] text-amber-300/80 hover:text-amber-200 transition"
     >
-      <span class="w-1.5 h-1.5 rounded-full bg-amber-400/80"></span>
-      {{ p.blocked_count }} {{ "store needs" if p.blocked_count == 1 else "stores need" }} manual check
+      {{ p.blocked_count }} {{ 'store needs' if p.blocked_count == 1 else 'stores need' }} a browser check &rarr;
     </button>
     {% endif %}
   </div>
 
-  <!-- Action bar -->
-  <div class="flex items-center justify-between gap-2 pt-3 border-t border-slate-800/80">
+  <div class="flex items-center justify-between gap-2 pt-2.5 border-t border-slate-800/70" onclick="event.stopPropagation()">
     <div class="flex items-center gap-2">
       <button
-        hx-get="/partials/products/{{ p.id }}/detail"
-        hx-target="#detail-panel"
-        hx-swap="innerHTML"
-        class="text-xs font-medium px-3.5 py-1.5 rounded-lg bg-emerald-400/10 hover:bg-emerald-400/20 border border-emerald-400/30 text-emerald-300 transition active:scale-95"
+        type="button"
+        onclick="openProductDetail({{ p.id }}, 'offers')"
+        class="text-xs font-medium px-3 py-1.5 rounded-lg bg-emerald-400/12 hover:bg-emerald-400/20 border border-emerald-400/25 text-emerald-200 transition"
       >
-        Details &amp; Charts
+        View offers
       </button>
       <button
+        type="button"
         onclick="refreshProduct({{ p.id }})"
-        class="text-xs px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-slate-700 text-slate-300 transition active:scale-95"
+        class="text-xs px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition"
       >
-        Refresh
-      </button>
-      <button
-        onclick="discoverProduct({{ p.id }})"
-        class="text-xs px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-slate-700 text-slate-400 hover:text-slate-200 transition active:scale-95"
-      >
-        Discover
+        Check now
       </button>
     </div>
-    <button
-      onclick="deleteProduct({{ p.id }})"
-      class="text-xs px-2.5 py-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-950/40 transition"
-    >
-      Remove
-    </button>
+    <details class="card-menu relative">
+      <summary class="cursor-pointer px-2 py-1 rounded-lg text-slate-500 hover:text-slate-200 hover:bg-slate-800 text-sm" aria-label="More actions">&#8943;</summary>
+      <div class="absolute right-0 bottom-8 z-20 w-48 rounded-xl bg-slate-950 border border-slate-800 shadow-2xl p-1 text-xs text-slate-200">
+        <button type="button" onclick="closeMenus(); discoverProduct({{ p.id }})" class="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-800 transition">Find more stores</button>
+        <button type="button" onclick="closeMenus(); togglePauseProduct({{ p.id }}, {{ 'false' if p.monitoring_paused else 'true' }})" class="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-800 transition">{{ 'Resume monitoring' if p.monitoring_paused else 'Pause monitoring' }}</button>
+        <button type="button" onclick="closeMenus(); deleteProduct({{ p.id }})" class="w-full text-left px-3 py-2 rounded-lg text-rose-300 hover:bg-rose-950/50 transition">Stop tracking</button>
+      </div>
+    </details>
   </div>
 </article>
 {% endfor %}

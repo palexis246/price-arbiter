@@ -6,7 +6,15 @@ from itertools import permutations
 from statistics import median
 from typing import Iterable
 
-from engine.currency import is_eu_area, normalize_country
+from discovery.normalizer import validate_numeric_gtin
+from engine.currency import (
+    FALLBACK_RATES_FROM_EUR,
+    convert_amount,
+    estimate_import_charges,
+    is_eu_area,
+    normalize_country,
+)
+from engine.url_utils import is_non_product_url
 from models import (
     ZERO,
     Coupon,
@@ -19,7 +27,7 @@ from models import (
     quantize_money,
     utcnow,
 )
-from scrapers.store_templates import detect_offer_language
+from scrapers.store_templates import detect_offer_language, detect_variant_mismatch
 
 MAX_COMBO_SIZE = 3
 MAX_STACKABLE_POOL = 6
@@ -69,6 +77,9 @@ def _check_preferences(
     offer: Offer,
     store_rule: StoreKnowledge,
     prefs: UserPreferences,
+    *,
+    product_identifier: str | None = None,
+    product_name: str = "",
 ) -> list[str]:
     reasons: list[str] = []
 
@@ -79,8 +90,32 @@ def _check_preferences(
     if effective_unit <= ZERO:
         reasons.append(offer.last_error or "price_unavailable")
 
+    if offer.last_error in {"http_404", "http_410"}:
+        reasons.append(offer.last_error)
+
     if offer.variant_flag:
         reasons.append(offer.variant_flag)
+
+    id_gtin = validate_numeric_gtin(product_identifier)
+    offer_gtin = validate_numeric_gtin(offer.gtin)
+    if id_gtin and offer_gtin and id_gtin != offer_gtin and "variant_mismatch:gtin_mismatch" not in reasons:
+        reasons.append("variant_mismatch:gtin_mismatch")
+
+    # Re-evaluate non-manual offers live so improved rules clean legacy rows without DB rewrites.
+    is_manual = (offer.extraction_method or "") == "manual_entry"
+    if not is_manual:
+        computed_flag = detect_variant_mismatch(
+            product_name or "",
+            offer.title or "",
+            offer.url or "",
+            product_identifier=product_identifier,
+            offer_gtin=offer.gtin,
+            offer_mpn=offer.mpn,
+        )
+        if computed_flag and computed_flag not in reasons:
+            reasons.append(computed_flag)
+        if is_non_product_url(offer.url or "") and "non_product_page" not in reasons:
+            reasons.append("non_product_page")
 
     if prefs.preferred_languages:
         allowed = {l.strip().upper() for l in prefs.preferred_languages if str(l).strip()}
@@ -182,6 +217,9 @@ def _is_coupon_eligible(
         return False
     if coupon.expires_at is not None and ensure_utc(coupon.expires_at) < ensure_utc(now):
         return False
+    # Never apply coupons before explicit user verification.
+    if not coupon.verified:
+        return False
     if qty < coupon.min_qty:
         return False
 
@@ -196,6 +234,23 @@ def _is_coupon_eligible(
             return False
 
     return True
+
+
+def _threshold_in_target(
+    offer: Offer,
+    target_currency: str,
+    fx_rates: dict[str, Decimal] | None,
+) -> Decimal | None:
+    threshold = offer.free_shipping_threshold
+    if threshold is None:
+        return None
+    t_cur = (offer.free_shipping_threshold_currency or offer.currency or target_currency).strip().upper()
+    tgt = target_currency.strip().upper()
+    if t_cur != tgt:
+        rate = (fx_rates or {}).get(f"{t_cur}->{tgt}")
+        if rate is not None and rate > ZERO:
+            return quantize_money(threshold * rate)
+    return quantize_money(threshold)
 
 
 def _apply_coupon_sequence(
@@ -258,7 +313,7 @@ def _apply_coupon_sequence(
             if raw_disc > ZERO:
                 applied_codes.append(coupon.code)
 
-    threshold = offer.free_shipping_threshold
+    threshold = _threshold_in_target(offer, target_currency, fx_rates)
     free_shipping_applied = free_shipping_coupon
     if threshold is not None and not free_shipping_coupon:
         qualifying_amount = (
@@ -272,20 +327,56 @@ def _apply_coupon_sequence(
     return quantize_money(goods_remaining), quantize_money(shipping_remaining), free_shipping_applied, applied_codes
 
 
-def _scale_import_taxes(
+def _to_eur(amount: Decimal, currency: str, fx_rates: dict[str, Decimal] | None) -> Decimal:
+    cur = currency.strip().upper()
+    if cur == "EUR":
+        return quantize_money(amount)
+    rate = (fx_rates or {}).get(f"{cur}->EUR")
+    if rate is not None and rate > ZERO:
+        return quantize_money(amount * rate)
+    fallback = FALLBACK_RATES_FROM_EUR.get(cur, Decimal("1"))
+    return quantize_money(amount / fallback) if fallback > ZERO else quantize_money(amount)
+
+
+def _from_eur(amount: Decimal, currency: str, fx_rates: dict[str, Decimal] | None) -> Decimal:
+    cur = currency.strip().upper()
+    if cur == "EUR":
+        return quantize_money(amount)
+    rate = (fx_rates or {}).get(f"EUR->{cur}")
+    if rate is not None and rate > ZERO:
+        return quantize_money(amount * rate)
+    return quantize_money(amount * FALLBACK_RATES_FROM_EUR.get(cur, Decimal("1")))
+
+
+def _compute_combo_import(
     offer: Offer,
-    goods_after_discount: Decimal,
-    qty: int,
-) -> tuple[Decimal, Decimal]:
-    if offer.estimated_vat <= ZERO and offer.estimated_duty <= ZERO:
-        return ZERO, ZERO
-    unit_base = offer.converted_unit_price if offer.converted_unit_price > ZERO else offer.unit_price
-    if unit_base <= ZERO:
-        return quantize_money(offer.estimated_vat * qty), quantize_money(offer.estimated_duty * qty)
-    factor = goods_after_discount / unit_base
-    if factor <= ZERO:
-        return ZERO, ZERO
-    return quantize_money(offer.estimated_vat * factor), quantize_money(offer.estimated_duty * factor)
+    store_rule: StoreKnowledge,
+    goods_after: Decimal,
+    ship_after: Decimal,
+    target_currency: str,
+    dest_country: str,
+    fx_rates: dict[str, Decimal] | None,
+) -> tuple[Decimal, Decimal, Decimal, str, bool]:
+    """Recompute VAT/duty/UHF from actual discounted goods+shipping for this combo and qty.
+
+    Fixed EUR 3 duty and EUR 2 UHF apply once per declaration line and never scale with coupons.
+    """
+    origin_cc = offer.ships_from_country or store_rule.ships_from_country
+    vat_included = offer.vat_included if offer.vat_included is not None else (offer.estimated_vat <= ZERO)
+    goods_eur = _to_eur(goods_after, target_currency, fx_rates)
+    ship_eur = _to_eur(ship_after, target_currency, fx_rates)
+    charges = estimate_import_charges(
+        goods_value_eur=goods_eur,
+        shipping_value_eur=ship_eur,
+        origin_country=origin_cc,
+        dest_country=dest_country,
+        vat_included=vat_included,
+        hs_lines=1,
+    )
+    est_vat = _from_eur(charges.estimated_vat, target_currency, fx_rates)
+    est_duty = _from_eur(charges.estimated_duty, target_currency, fx_rates)
+    est_uhf = _from_eur(charges.handling_fee, target_currency, fx_rates)
+    return est_vat, est_duty, est_uhf, charges.customs_note, charges.customs_incomplete
 
 
 def _generate_coupon_combos(eligible: list[Coupon], target_currency: str, fx_rates: dict[str, Decimal] | None) -> list[tuple[Coupon, ...]]:
@@ -329,6 +420,7 @@ def evaluate_offer_best_combo(
     now: datetime,
     fx_rates: dict[str, Decimal] | None = None,
     dest_country: str = "",
+    product_identifier: str | None = None,
 ) -> OptimizationCandidate:
     unit_price = quantize_money(
         offer.converted_unit_price if offer.converted_unit_price > ZERO else offer.unit_price
@@ -351,8 +443,10 @@ def evaluate_offer_best_combo(
         goods_after, ship_after, free_ship, applied_codes = _apply_coupon_sequence(
             combo, goods_subtotal, base_shipping, offer, store_rule, target_currency, fx_rates
         )
-        est_vat, est_duty = _scale_import_taxes(offer, goods_after, qty)
-        total_cost = quantize_money(goods_after + ship_after + est_vat + est_duty)
+        est_vat, est_duty, est_uhf, customs_note, customs_incomplete = _compute_combo_import(
+            offer, store_rule, goods_after, ship_after, target_currency, dest_country, fx_rates
+        )
+        total_cost = quantize_money(goods_after + ship_after + est_vat + est_duty + est_uhf)
         goods_discount = quantize_money(goods_subtotal - goods_after)
         ship_discount = quantize_money(base_shipping - ship_after)
         discount_total = quantize_money(goods_discount + ship_discount)
@@ -365,12 +459,20 @@ def evaluate_offer_best_combo(
             else:
                 mode = "pre_discount" if store_rule.free_shipping_applies_pre_discount else "post_discount"
                 notes.append(f"free_shipping_threshold_{mode}")
-        if est_vat > ZERO or est_duty > ZERO:
+        if est_vat > ZERO or est_duty > ZERO or est_uhf > ZERO:
             notes.append("includes_estimated_import_taxes")
+        if est_uhf > ZERO:
+            notes.append("eu_handling_fee_included")
+        if customs_incomplete:
+            notes.append(customs_note)
         if offer.on_sale and not store_rule.coupons_stackable_with_sales:
             notes.append("coupons_blocked_on_sale_items")
         if not offer.shipping_known:
             notes.append("shipping_unknown")
+        if offer.last_error:
+            notes.append("last_refresh_failed_cached_price")
+        if offer.is_aggregate_offer:
+            notes.append("marketplace_aggregate_price_verify_seller")
 
         origin_cc = normalize_country(offer.ships_from_country or store_rule.ships_from_country)
         dest_cc = normalize_country(dest_country)
@@ -384,15 +486,21 @@ def evaluate_offer_best_combo(
         if is_cross_customs_ship_unknown:
             notes.append("cross_border_shipping_and_carrier_fee_tbd")
 
+        verified_dt = offer.price_last_verified_at or offer.last_checked_at
         is_stale = bool(
-            offer.last_checked_at is not None
-            and (ensure_utc(now) - ensure_utc(offer.last_checked_at)) > timedelta(hours=STALE_OFFER_HOURS)
+            verified_dt is not None
+            and (
+                offer.last_error is not None
+                or (ensure_utc(now) - ensure_utc(verified_dt)) > timedelta(hours=STALE_OFFER_HOURS)
+            )
         )
         if is_stale:
             notes.append("stale_offer_gt_24h")
 
         conf_tier, conf_label = _compute_confidence(offer)
         detected_lang = detect_offer_language(offer.title or "", offer.url or "")
+        id_gtin = validate_numeric_gtin(product_identifier)
+        gtin_verified = bool(id_gtin and validate_numeric_gtin(offer.gtin) == id_gtin)
 
         payment_methods = sorted(
             {m.strip() for m in (offer.payment_methods or [])} | {m.strip() for m in (store_rule.payment_methods or [])}
@@ -403,6 +511,7 @@ def evaluate_offer_best_combo(
             domain=_normalize_domain(offer.domain),
             url=offer.url,
             title=offer.title or offer.domain,
+            seller=offer.seller,
             quantity=qty,
             unit_price=unit_price,
             raw_unit_price=quantize_money(offer.unit_price),
@@ -414,8 +523,17 @@ def evaluate_offer_best_combo(
             shipping_known=offer.shipping_known,
             estimated_vat=est_vat,
             estimated_duty=est_duty,
+            estimated_handling_fee=est_uhf,
+            customs_note=customs_note,
+            total_cost_complete=bool(offer.shipping_known and not customs_incomplete),
             total_cost=total_cost,
             effective_unit_cost=effective_unit,
+            net_item_unit_cost=quantize_money(goods_after / Decimal(qty)),
+            goods_discount=goods_discount,
+            gtin_verified=gtin_verified,
+            cost_basis="landed" if offer.shipping_known else "excl_shipping",
+            discovery_source=offer.discovery_source or "discovery",
+            free_shipping_threshold=_threshold_in_target(offer, target_currency, fx_rates),
             currency=target_currency,
             applied_coupons=applied_codes,
             free_shipping_applied=free_ship,
@@ -458,6 +576,8 @@ def optimize_offers(
     now: datetime | None = None,
     fx_rates: dict[str, Decimal] | None = None,
     dest_country: str | None = None,
+    product_identifier: str | None = None,
+    product_name: str = "",
 ) -> OptimizationResult:
     """Deterministic combinatorial optimizer (pure Python + Decimal, zero AI)."""
     eval_time = now or utcnow()
@@ -474,7 +594,13 @@ def optimize_offers(
     for offer in offers:
         domain = _normalize_domain(offer.domain)
         rule = normalized_rules.get(domain) or StoreKnowledge(domain=domain)
-        reasons = _check_preferences(offer, rule, preferences)
+        reasons = _check_preferences(
+            offer,
+            rule,
+            preferences,
+            product_identifier=product_identifier,
+            product_name=product_name,
+        )
         if reasons:
             excluded[offer.url or domain] = reasons
             continue
@@ -490,11 +616,21 @@ def optimize_offers(
                     now=eval_time,
                     fx_rates=fx_rates,
                     dest_country=resolved_dest,
+                    product_identifier=product_identifier,
                 )
             )
 
     target_candidates = [c for c in candidates if c.quantity == qty_base]
-    target_candidates.sort(key=lambda c: (c.total_cost, c.delivery_days or 999, c.domain))
+    # Complete landed prices (shipping known) outrank Ship TBD offers; freshness stays a visible badge.
+    target_candidates.sort(
+        key=lambda c: (
+            not c.shipping_known,
+            not c.total_cost_complete,
+            c.total_cost,
+            c.delivery_days or 999,
+            c.domain,
+        )
+    )
     if len(target_candidates) >= 3:
         med = median(c.total_cost for c in target_candidates)
         if med > ZERO:
@@ -504,7 +640,10 @@ def optimize_offers(
                 if cand.total_cost < low_bound or cand.total_cost > high_bound:
                     if "price_outlier_check_variant" not in cand.notes:
                         cand.notes.append("price_outlier_check_variant")
-    all_by_unit = sorted(candidates, key=lambda c: (c.effective_unit_cost, c.quantity, c.total_cost))
+    all_by_unit = sorted(
+        candidates,
+        key=lambda c: (not c.shipping_known, not c.total_cost_complete, c.effective_unit_cost, c.quantity, c.total_cost),
+    )
 
     return OptimizationResult(
         product_id=product_id,

@@ -22,6 +22,26 @@ SQLITE_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("offers", "promo_hints", "TEXT NOT NULL DEFAULT '[]'"),
     ("offers", "variant_flag", "VARCHAR(64)"),
     ("user_preferences", "preferred_languages", "TEXT NOT NULL DEFAULT '[]'"),
+    ("products", "target_price", "VARCHAR(64)"),
+    ("products", "monitoring_paused", "BOOLEAN NOT NULL DEFAULT 0"),
+    ("products", "check_interval_minutes", "INTEGER"),
+    ("products", "next_scrape_at", "DATETIME"),
+    ("products", "last_discovery_summary", "TEXT NOT NULL DEFAULT '{}'"),
+    ("offers", "mpn", "VARCHAR(64)"),
+    ("offers", "free_shipping_threshold_currency", "VARCHAR(8)"),
+    ("offers", "price_last_verified_at", "DATETIME"),
+    ("offers", "discovery_source", "VARCHAR(120) NOT NULL DEFAULT 'discovery'"),
+    ("offers", "is_aggregate_offer", "BOOLEAN NOT NULL DEFAULT 0"),
+    ("offers", "estimated_handling_fee", "VARCHAR(64) NOT NULL DEFAULT '0.00'"),
+    ("offers", "vat_included", "BOOLEAN"),
+    ("offers", "etag", "VARCHAR(128)"),
+    ("offers", "last_modified_header", "VARCHAR(120)"),
+    ("offers", "needs_browser", "BOOLEAN NOT NULL DEFAULT 0"),
+)
+
+SQLITE_INDEXES: tuple[str, ...] = (
+    "CREATE INDEX IF NOT EXISTS ix_products_next_scrape_at ON products (next_scrape_at)",
+    "CREATE INDEX IF NOT EXISTS ix_offers_price_last_verified_at ON offers (price_last_verified_at)",
 )
 
 
@@ -115,6 +135,9 @@ def ensure_schema_migrations(engine: Engine) -> list[str]:
                 conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}"))
                 table_columns[table_name].add(col_name)
                 added.append(f"{table_name}.{col_name}")
+                if table_name == "offers" and col_name == "vat_included":
+                    # Legacy rows: positive estimated VAT meant VAT was not prepaid; zero VAT meant included or intra-EU.
+                    conn.execute(text("UPDATE offers SET vat_included = CASE WHEN estimated_vat > 0 THEN 0 ELSE 1 END WHERE vat_included IS NULL"))
     if added:
         logger.info("Applied SQLite schema migrations: %s", ", ".join(added))
     return added
@@ -127,6 +150,8 @@ def init_db(engine: Engine) -> None:
     ensure_schema_migrations(engine)
     with engine.begin() as conn:
         conn.execute(text(FTS_TABLE_SQL))
+        for ddl in SQLITE_INDEXES:
+            conn.execute(text(ddl))
 
 
 def sanitize_fts5_query(raw_query: str, operator: str = "AND") -> str:

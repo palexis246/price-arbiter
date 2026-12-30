@@ -26,13 +26,18 @@ class Settings(BaseSettings):
     telegram_chat_id: str = ""
 
     searxng_url: str = "http://searxng:8080"
-    searxng_engines: str = "brave,google cse,startpage,mojeek,yahoo"
+    searxng_engines: str = "yahoo,yandex"
     search_provider: str = "auto"
     brave_search_api_key: str = ""
     serper_api_key: str = ""
+    serper_shopping: bool = True
     browserless_ws_url: str = "ws://browserless:3000"
     browserless_token: str = ""
-    browserless_stealth: bool = False
+
+    enable_storefront_discovery: bool = True
+    storefront_max_domains: int = 20
+    enable_shop_catalog_discovery: bool = True
+    shop_catalog_url: str = "https://mcp.shop.com/"
 
     fx_api_url: str = "https://api.frankfurter.dev/v1/latest"
     database_path: str = "data/price_arbiter.db"
@@ -44,9 +49,18 @@ class Settings(BaseSettings):
     max_concurrent_scrapes: int = 2
     min_domain_delay_sec: float = 20.0
     max_domain_delay_sec: float = 45.0
+    bot_blocked_cooldown_hours: int = 6
+    refresh_offer_time_budget_sec: float = 180.0
+    max_offers_per_scrape_cycle: int = 24
+    respect_robots_txt: bool = True
 
     scrape_interval_minutes: int = 60
-    discovery_refresh_hours: int = 12
+    smart_monitoring_enabled: bool = True
+    min_scrape_interval_minutes: int = 30
+    max_scrape_interval_minutes: int = 360
+    scheduler_tick_minutes: int = 15
+    discovery_refresh_hours: int = 72
+
 
     min_discount_percent: Decimal = Decimal("15.0")
     min_price_drop_eur: Decimal = Decimal("5.00")
@@ -77,6 +91,7 @@ class Settings(BaseSettings):
             return normalized
         return "auto"
 
+
     @field_validator("max_concurrent_scrapes")
     @classmethod
     def _min_concurrency(cls, value: int) -> int:
@@ -85,8 +100,6 @@ class Settings(BaseSettings):
     @property
     def browserless_endpoint(self) -> str:
         base = self.browserless_ws_url.rstrip("/")
-        if self.browserless_stealth and "/stealth" not in base:
-            base = f"{base}/chromium/stealth"
         if self.browserless_token:
             sep = "&" if "?" in base else "?"
             return f"{base}{sep}token={quote(self.browserless_token, safe='')}"

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 import httpx
@@ -29,7 +29,7 @@ VAT_RATES: dict[str, Decimal] = {
     "CZ": Decimal("0.21"),
     "DE": Decimal("0.19"),
     "DK": Decimal("0.25"),
-    "EE": Decimal("0.22"),
+    "EE": Decimal("0.24"),
     "ES": Decimal("0.21"),
     "FI": Decimal("0.255"),
     "FR": Decimal("0.20"),
@@ -48,7 +48,7 @@ VAT_RATES: dict[str, Decimal] = {
     "NO": Decimal("0.25"),
     "PL": Decimal("0.23"),
     "PT": Decimal("0.23"),
-    "RO": Decimal("0.19"),
+    "RO": Decimal("0.21"),
     "SE": Decimal("0.25"),
     "SI": Decimal("0.22"),
     "SK": Decimal("0.23"),
@@ -197,8 +197,18 @@ def is_eu_area(country_code: str) -> bool:
     cc = normalize_country(country_code)
     return cc == "EU" or cc in EU_COUNTRIES
 
-# Conservative EUR thresholds and heuristics for deterministic import estimates.
+# EU 2026 low-value customs reform (Council Regulation (EU) 2026/382 + nUCC Art. 20(2)):
+# - EUR 150 duty relief abolished from 2026-07-01.
+# - Temporary EUR 3 duty per declaration line on distance-sale consignments <= EUR 150 (2026-07-01..2028-07-01),
+#   regardless of IOSS/VAT scheme. "Item" = Art. 5(78) nUCC tariff/description/origin line, not per physical piece.
+# - EUR 2 Union Handling Fee (UHF) per line from 2026-11-01 on all distance-sale imports regardless of value,
+#   and UHF is included in the import VAT taxable amount (official EC Guidance v5, 5 Oct 2026, sections 3.1-3.2 and 9).
 EU_DUTY_EXEMPTION_EUR = Decimal("150.00")
+EU_TEMP_LINE_DUTY_EUR = Decimal("3.00")
+EU_UHF_PER_LINE_EUR = Decimal("2.00")
+EU_TEMP_DUTY_START = date(2026, 7, 1)
+EU_TEMP_DUTY_END = date(2028, 7, 1)
+EU_UHF_START = date(2026, 11, 1)
 DEFAULT_NON_EU_DUTY_RATE = Decimal("0.04")
 UK_DUTY_EXEMPTION_EUR = Decimal("160.00")  # ~135 GBP equivalent
 
@@ -208,6 +218,8 @@ class ImportCharges:
     estimated_vat: Decimal
     estimated_duty: Decimal
     customs_note: str
+    handling_fee: Decimal = ZERO
+    customs_incomplete: bool = False
 
 
 def normalize_country(country_code: str | None) -> str:
@@ -239,14 +251,20 @@ def estimate_import_charges(
     origin_country: str | None,
     dest_country: str,
     vat_included: bool = True,
+    *,
+    hs_lines: int = 1,
+    apply_uhf: bool = True,
+    as_of: date | None = None,
 ) -> ImportCharges:
-    """Deterministic VAT/customs duty estimate in EUR.
+    """Deterministic VAT/customs duty + EU handling fee estimate in EUR (pure Decimal).
 
-    Rates are intentionally conservative heuristics meant to prevent
-    artificially cheap cross-border listings from beating local offers.
+    `hs_lines` counts distinct tariff/description/origin declaration lines in this parcel.
+    For a single offer line (any physical quantity of the same item), `hs_lines` is 1.
     """
     origin = normalize_country(origin_country)
     dest = normalize_country(dest_country)
+    ref_date = as_of or date.today()
+    lines = Decimal(max(1, int(hs_lines)))
 
     if not origin or not dest:
         if vat_included:
@@ -268,16 +286,45 @@ def estimate_import_charges(
     cif_value = goods_value_eur + shipping_value_eur
 
     if dest in EU_COUNTRIES:
-        duty = ZERO
-        note = "non_eu_to_eu_ioss_estimate"
-        if goods_value_eur > EU_DUTY_EXEMPTION_EUR:
-            duty = quantize_money(cif_value * DEFAULT_NON_EU_DUTY_RATE)
-            note = "non_eu_to_eu_duty_4pct_plus_vat"
-        vat = ZERO
-        if not vat_included or goods_value_eur > EU_DUTY_EXEMPTION_EUR:
-            vat_rate = VAT_RATES.get(dest, Decimal("0.22"))
-            vat = quantize_money((cif_value + duty) * vat_rate)
-        return ImportCharges(vat, duty, note)
+        vat_rate = VAT_RATES.get(dest, Decimal("0.22"))
+        temp_duty_active = EU_TEMP_DUTY_START <= ref_date < EU_TEMP_DUTY_END
+        uhf = (
+            quantize_money(EU_UHF_PER_LINE_EUR * lines)
+            if (apply_uhf and ref_date >= EU_UHF_START)
+            else ZERO
+        )
+        low_value = goods_value_eur <= EU_DUTY_EXEMPTION_EUR
+        if low_value and ref_date < EU_TEMP_DUTY_START:
+            # Historical pre-reform relief window (before 1 Jul 2026) had EUR 150 duty relief.
+            duty = ZERO
+            vat = ZERO if vat_included else quantize_money((cif_value + duty) * vat_rate)
+            return ImportCharges(vat, duty, "legacy_eu_150_duty_relief_period", handling_fee=uhf)
+
+        if low_value and temp_duty_active:
+            duty = quantize_money(EU_TEMP_LINE_DUTY_EUR * lines)
+            if vat_included:
+                # IOSS VAT on goods/shipping collected at checkout; VAT is still due on UHF.
+                vat_on_uhf = quantize_money(uhf * vat_rate)
+                return ImportCharges(
+                    vat_on_uhf,
+                    duty,
+                    "eu_2026_fixed_3eur_duty_per_line_ioss_uhf_vat",
+                    handling_fee=uhf,
+                )
+            vat_base = cif_value + duty + uhf
+            vat = quantize_money(vat_base * vat_rate)
+            return ImportCharges(
+                vat,
+                duty,
+                "eu_2026_fixed_3eur_duty_per_line_plus_vat_uhf",
+                handling_fee=uhf,
+            )
+
+        duty = quantize_money(cif_value * DEFAULT_NON_EU_DUTY_RATE)
+        note = "non_eu_to_eu_ad_valorem_duty_plus_vat_uhf" if uhf > ZERO else "non_eu_to_eu_ad_valorem_duty_plus_vat"
+        vat_base = cif_value + duty + uhf
+        vat = quantize_money(vat_base * vat_rate)
+        return ImportCharges(vat, duty, note, handling_fee=uhf)
 
     if dest == "GB":
         duty = quantize_money(cif_value * DEFAULT_NON_EU_DUTY_RATE) if goods_value_eur > UK_DUTY_EXEMPTION_EUR else ZERO
@@ -289,7 +336,13 @@ def estimate_import_charges(
         return ImportCharges(vat, ZERO, "cross_border_ch_vat_estimate")
 
     if dest == "US":
-        return ImportCharges(ZERO, ZERO, "cross_border_us_sales_tax_excluded")
+        # US de minimis ($800) ended 2025-08-29 (EO 14324). Never show non-US offers as duty-free 0.00.
+        return ImportCharges(
+            ZERO,
+            ZERO,
+            "us_duty_and_sales_tax_tbd_de_minimis_ended",
+            customs_incomplete=True,
+        )
 
     vat_rate = VAT_RATES.get(dest, Decimal("0.20"))
     vat = ZERO if vat_included else quantize_money(cif_value * vat_rate)
