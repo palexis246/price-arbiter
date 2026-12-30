@@ -1834,6 +1834,9 @@ def create_app(
         offer.gtin = validate_numeric_gtin(payload.gtin) or offer.gtin
         if payload.mpn and payload.mpn.strip():
             offer.mpn = payload.mpn.strip()[:64]
+        if payload.seller and payload.seller.strip():
+            offer.seller = payload.seller.strip()[:200]
+        offer.shipping_destination_supported = payload.shipping_destination_supported
         offer.ships_from_country = localized["origin_country"]
         offer.in_stock = raw.in_stock
         offer.on_sale = raw.on_sale

@@ -216,15 +216,17 @@ Or `zeroclaw skills install integrations/zeroclaw-skill/price-arbiter --bundle s
 
 ## Browser Extension (Chrome / Firefox MV3)
 
-Source in [`integrations/chrome-extension/`](integrations/chrome-extension/), `manifest.json` for Chromium and `manifest.firefox.json` for Firefox desktop.
+Version **1.2.0**. Source and dedicated guide: [`integrations/chrome-extension/`](integrations/chrome-extension/) and [`integrations/chrome-extension/README.md`](integrations/chrome-extension/README.md). `manifest.json` targets Chromium and `manifest.firefox.json` targets Firefox desktop.
 
 - **Chrome / Chromium:** `chrome://extensions` -> enable **Developer mode** -> **Load unpacked** -> select `integrations/chrome-extension/`.
 - **Firefox desktop (unsigned temporary load):** replace `manifest.json` with a copy of `manifest.firefox.json`, open `about:debugging#/runtime/this-firefox` -> **Load Temporary Add-on** -> select `manifest.json`. For persistent Firefox use, self-distribute an AMO-signed `.xpi`.
 
 What it does:
 
-- Reads visible JSON-LD (offers and `shippingDetails`), meta, buy-box DOM and explicit GTIN/EAN labels on the active tab only (`activeTab` + `scripting` on click, `storage`).
-- Validates GTIN checksum client-side and sends `gtin`/`mpn` with your observed price so the backend can reject cross-product mismatches even on manual submissions.
+- Reads visible JSON-LD (`Product`, `ProductGroup`, `hasVariant`, nested `AggregateOffer.offers`, `shippingDetails`), meta, buy-box DOM and explicit GTIN/EAN labels on the active tab only (`activeTab` + `scripting` on click, `storage`).
+- Prefers the product node matching the page URL/title and direct offer prices instead of blind `lowPrice`/first JSON-LD block.
+- Validates GTIN checksum client-side and sends `gtin`/`mpn`/`seller` with your observed price so the backend can reject cross-product mismatches even on manual submissions.
+- Detects visible destination shipping warnings (`Shipping isn't available in the country you selected`, `does not ship to`, `non spedisce in`, `spedizione non disponibile nel paese`) and sends `shipping_destination_supported=false` for that manual offer.
 - Auto-selects the tracked product only on confident match (exact GTIN wins; never auto-attaches a barcode to a different GTIN watch). If unsure, you pick from the dropdown or click **Track this page**.
 - **Track this page** sends the page's title/GTIN and optional checkbox **Also find other stores** (on by default) so the backend starts discovery across other merchants while your observed price is saved immediately, even on pages that block server scrapers.
 - Shipping left blank means `shipping_known=false` (`Ship TBD`), never assumed 0.00.
@@ -247,7 +249,7 @@ docker run --rm -v "$PWD:/work" -w /work python:3.12-slim \
   sh -c "pip install -q -r core-engine/requirements-dev.txt && pytest -q"
 ```
 
-Covers 68 tests: deterministic `Decimal` optimizer and coupon permutations, Hypothesis property-based invariants (`verified=False` never changes totals, extra verified non-stacking coupon never raises best total, non-negative coherent totals), 2026 EU customs/UHF edge cases, US de minimis guard, GTIN/edition/capacity/accessory mismatch guards, canonical JSON-LD selection, per-offer alert isolation, adaptive monitoring math, target price and URL track API flows, partial-auth HTML leak guards, robots policy, PII stripping, MCP stdio subprocess end-to-end, API auth, CSV formula injection and HTMX rendering.
+Covers 71 tests: deterministic `Decimal` optimizer and coupon permutations, Hypothesis property-based invariants (`verified=False` never changes totals, extra verified non-stacking coupon never raises best total, non-negative coherent totals), 2026 EU customs/UHF edge cases, US de minimis guard, GTIN/edition/capacity/accessory mismatch guards, canonical JSON-LD selection, per-offer alert isolation, adaptive monitoring math, target price and URL track API flows, partial-auth HTML leak guards, robots policy, PII stripping, MCP stdio subprocess end-to-end, API auth, CSV formula injection and HTMX rendering.
 
 ## License
 

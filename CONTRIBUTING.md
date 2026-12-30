@@ -8,7 +8,8 @@ Thanks for helping make cross-border price tracking honest and deterministic.
 2. **Never auto-apply unverified coupons.** Promo codes read from merchant pages stay `promo_hints` until a user explicitly verifies them.
 3. **Respect stores and the law.** Do not submit PRs adding stealth plugins, CAPTCHA solvers, Cloudflare/Sicherheitscheck bypasses or residential proxy evasion. `robots.txt` and rate limits are respected by default.
 4. **No hidden link rewriting.** URL decoration code must never change offer sort order or modify links in the browser extension.
-5. **Schema changes are additive.** Extend `SQLITE_MIGRATIONS` and `models.py` so `ensure_schema_migrations` upgrades existing SQLite files without dropping user data. Never write migrations that delete offers or price history.
+5. **Keep extension and docs in sync.** When changing API fields, manual offer payloads, extraction rules or manifests, update `integrations/chrome-extension/`, its `README.md`, relevant CLI/MCP docs and tests together. Never add anti-bot bypass code (`captcha`, `turnstile`, `stealth`, cookie theft).
+6. **Schema changes are additive.** Extend `SQLITE_MIGRATIONS` and `models.py` so `ensure_schema_migrations` upgrades existing SQLite files without dropping user data. Never write migrations that delete offers or price history.
 
 ## Running Tests
 

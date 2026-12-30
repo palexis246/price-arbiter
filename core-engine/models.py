@@ -482,6 +482,8 @@ class ManualOfferPriceRequest(BaseModel):
     title: str | None = PydanticField(default=None, max_length=400)
     gtin: str | None = PydanticField(default=None, max_length=64)
     mpn: str | None = PydanticField(default=None, max_length=64)
+    seller: str | None = PydanticField(default=None, max_length=200)
+    shipping_destination_supported: bool | None = None
     ships_from_country: str | None = PydanticField(default=None, max_length=8)
 
     @field_validator("unit_price", "shipping_cost", mode="before")

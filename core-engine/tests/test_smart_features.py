@@ -597,3 +597,28 @@ async def test_shopify_shipping_countries_detect_unsupported_destination():
     assert "https://dragoncard.nl/p" in res.excluded_offers
     assert "shipping_destination_not_supported" in res.excluded_offers["https://dragoncard.nl/p"]
     assert res.best_for_target_qty.domain == "eu-shop.example"
+    assert excluded.shipping_destination_supported is False
+
+
+async def test_manual_offer_accepts_destination_support_flag(app_instance):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app_instance), base_url="http://testserver") as client:
+        tp = await client.post("/api/products/track", json={"name": "Destination Check Item", "auto_discover": False})
+        assert tp.status_code == 201
+        pid = tp.json()["id"]
+        resp = await client.post(
+            f"/api/products/{pid}/offers/manual",
+            json={
+                "url": "https://blocked-shop.example/item",
+                "unit_price": "19.90",
+                "shipping_cost": "0.00",
+                "shipping_known": True,
+                "currency": "EUR",
+                "shipping_destination_supported": False,
+            },
+        )
+        assert resp.status_code == 201
+        offered = await client.get(f"/api/products/{pid}/offers")
+        assert offered.status_code == 200
+        data = offered.json()
+        assert "https://blocked-shop.example/item" in data["excluded_offers"]
+        assert "shipping_destination_not_supported" in data["excluded_offers"]["https://blocked-shop.example/item"]

@@ -92,6 +92,8 @@ function extractVisibleProductInfo() {
     inStock: true,
     gtin: "",
     mpn: "",
+    seller: "",
+    shippingUnavailable: false,
   };
 
   function validNumericGtin(raw) {
@@ -171,39 +173,93 @@ function extractVisibleProductInfo() {
     return true;
   }
 
+  function expandOffers(field) {
+    const out = [];
+    if (Array.isArray(field)) {
+      for (const item of field) out.push(...expandOffers(item));
+      return out;
+    }
+    if (!field || typeof field !== "object") return out;
+    const types = Array.isArray(field["@type"]) ? field["@type"] : [field["@type"]];
+    const isAggregate = types.some((t) => typeof t === "string" && t.toLowerCase().includes("aggregateoffer"));
+    if (isAggregate && field.offers) {
+      const nested = expandOffers(field.offers);
+      if (nested.length) return nested.map((item) => ({ ...item, isAggregate: true }));
+    }
+    const rawPrice = field.price ?? field.lowPrice;
+    const price = parseDecimalText(rawPrice);
+    if (!price || Number(price) <= 0) return out;
+    out.push({
+      rawPrice,
+      price,
+      currencyRaw: field.priceCurrency || String(rawPrice),
+      off: field,
+      isAggregate,
+    });
+    return out;
+  }
+
+  function collectProductNodes(data) {
+    const nodes = [];
+    const queue = Array.isArray(data) ? [...data] : [data];
+    const seen = new Set();
+    while (queue.length) {
+      const node = queue.shift();
+      if (!node || typeof node !== "object" || seen.has(node)) continue;
+      seen.add(node);
+      if (Array.isArray(node["@graph"])) queue.push(...node["@graph"]);
+      if (node.mainEntity) queue.push(node.mainEntity);
+      if (node.hasVariant) {
+        const variants = Array.isArray(node.hasVariant) ? node.hasVariant : [node.hasVariant];
+        queue.push(...variants);
+      }
+      const types = Array.isArray(node["@type"]) ? node["@type"] : [node["@type"]];
+      if (types.some((t) => typeof t === "string" && t.toLowerCase().endsWith("product"))) nodes.push(node);
+    }
+    return nodes;
+  }
+
+  function pathKey(value) {
+    try { return new URL(value, location.href).pathname.replace(/\/+$/, "").toLowerCase(); } catch (_) { return ""; }
+  }
+
+  function titleTokens(value) {
+    return new Set((value || "").toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length >= 2));
+  }
+
+  let best = null;
+  const pagePath = pathKey(location.href);
+  const pageTitleTokens = titleTokens(document.title || "");
   const scripts = document.querySelectorAll('script[type*="ld+json"]');
   for (const sc of scripts) {
     try {
-      const raw = JSON.parse(sc.textContent || "");
-      const queue = Array.isArray(raw) ? [...raw] : [raw];
-      while (queue.length) {
-        const node = queue.shift();
-        if (!node || typeof node !== "object") continue;
-        if (Array.isArray(node["@graph"])) queue.push(...node["@graph"]);
-        const types = Array.isArray(node["@type"]) ? node["@type"] : [node["@type"]];
-        if (!types.some((t) => typeof t === "string" && t.toLowerCase().endsWith("product"))) continue;
-        if (node.name && typeof node.name === "string") result.title = node.name.trim();
+      const nodes = collectProductNodes(JSON.parse(sc.textContent || ""));
+      for (const node of nodes) {
+        const offers = expandOffers(node.offers);
+        if (!offers.length) continue;
+        const nodePath = pathKey(node.url || node["@id"] || "");
+        const nodeTitle = String(node.name || "");
+        const nodeTokens = titleTokens(nodeTitle);
+        const titleHits = [...pageTitleTokens].filter((t) => nodeTokens.has(t)).length;
+        const titleSim = pageTitleTokens.size && nodeTokens.size ? titleHits / pageTitleTokens.size : 0;
+        let gtin = "";
         for (const key of ["gtin13", "gtin14", "gtin12", "gtin8", "gtin"]) {
           const g = validNumericGtin(Array.isArray(node[key]) ? node[key][0] : node[key]);
-          if (g) { result.gtin = g; break; }
+          if (g) { gtin = g; break; }
         }
-        if (node.mpn) result.mpn = String(node.mpn).trim().slice(0, 64);
-        const offers = Array.isArray(node.offers) ? node.offers : node.offers ? [node.offers] : [];
-        for (const off of offers) {
-          if (!off || typeof off !== "object") continue;
-          const rawPrice = off.price ?? off.lowPrice;
-          const parsed = parseDecimalText(rawPrice);
-          if (!parsed || Number(parsed) <= 0) continue;
-          result.price = parsed;
-          result.currency = detectCurrencyFromText(off.priceCurrency || String(rawPrice), location.hostname);
-          result.inStock = mapAvailability(off.availability);
-
-          const details = Array.isArray(off.shippingDetails) ? off.shippingDetails[0] : off.shippingDetails;
-          if (details && details.shippingRate && details.shippingRate.value !== undefined) {
-            const shipParsed = parseDecimalText(details.shippingRate.value);
-            if (shipParsed !== "") result.shipping = shipParsed;
-          }
-          return result;
+        let score = 0;
+        if (nodePath && (nodePath === pagePath || pagePath.endsWith(nodePath) || nodePath.endsWith(pagePath))) score += 20;
+        score += titleSim * 8 + (gtin ? 3 : 0);
+        for (const entry of offers) {
+          const off = entry.off || {};
+          const offTypes = Array.isArray(off["@type"]) ? off["@type"] : [off["@type"]];
+          const isDirectOffer = offTypes.some((t) => {
+            const low = String(t || "").toLowerCase();
+            return low.includes("offer") && !low.includes("aggregate");
+          });
+          let offerScore = score + (isDirectOffer ? 4 : 0);
+          if (String(off.availability || "").toLowerCase().includes("instock")) offerScore += 1;
+          if (!best || offerScore > best.score) best = { score: offerScore, node, entry };
         }
       }
     } catch (_) {
@@ -211,12 +267,32 @@ function extractVisibleProductInfo() {
     }
   }
 
+  if (best) {
+    const { node, entry } = best;
+    const off = entry.off || {};
+    if (node.name && typeof node.name === "string") result.title = node.name.trim();
+    for (const key of ["gtin13", "gtin14", "gtin12", "gtin8", "gtin"]) {
+      const g = validNumericGtin(Array.isArray(node[key]) ? node[key][0] : node[key]);
+      if (g) { result.gtin = g; break; }
+    }
+    if (node.mpn) result.mpn = String(node.mpn).trim().slice(0, 64);
+    result.price = entry.price;
+    result.currency = detectCurrencyFromText(entry.currencyRaw, location.hostname);
+    result.inStock = mapAvailability(off.availability);
+    const details = Array.isArray(off.shippingDetails) ? off.shippingDetails[0] : off.shippingDetails;
+    if (details && details.shippingRate && details.shippingRate.value !== undefined) {
+      const shipParsed = parseDecimalText(details.shippingRate.value);
+      if (shipParsed !== "") result.shipping = shipParsed;
+    }
+    if (node.seller && typeof node.seller === "object" && node.seller.name) result.seller = String(node.seller.name).trim();
+    else if (off.seller && typeof off.seller === "object" && off.seller.name) result.seller = String(off.seller.name).trim();
+  }
+
   let rawPriceText = "";
   let priceFromDom = false;
   const metaPrice =
     document.querySelector('meta[property="product:price:amount"]') ||
     document.querySelector('meta[property="og:price:amount"]') ||
-    document.querySelector('meta[name="twitter:data1"]') ||
     document.querySelector('[itemprop="price"]');
   if (metaPrice) {
     rawPriceText = (metaPrice.getAttribute("content") || metaPrice.textContent || "").trim();
@@ -276,6 +352,16 @@ function extractVisibleProductInfo() {
       if (m) result.gtin = validNumericGtin(m[1]);
     }
   }
+
+  if (!result.seller) {
+    const sellerEl = document.querySelector("#merchant-info, [data-feature-name='merchantInfo'], #tabular-buybox .tabular-buybox-text");
+    const sellerText = sellerEl ? sellerEl.textContent || "" : "";
+    const sm = sellerText.match(/(?:sold\s+by|venduto\s+da|verkauft\s+von|vendu\s+par)\s*:?\s*([^\n]{2,60})/i);
+    if (sm) result.seller = sm[1].trim().slice(0, 200);
+  }
+
+  const pageText = document.body ? document.body.innerText.slice(0, 80000) : "";
+  result.shippingUnavailable = /(?:(?:shipping|delivery)\s+isn['’]?t\s+available\s+in\s+the\s+country\s+you\s+selected|(?:shipping|delivery)\s+is\s+not\s+available\s+(?:in|for)\s+your\s+(?:country|location)|(?:doesn['’]?t|does\s+not)\s+ship\s+to|non\s+spedisce\s+in|spedizione\s+non\s+disponibile\s+nel\s+paese)/i.test(pageText);
 
   return result;
 }
@@ -345,6 +431,8 @@ async function sendOfferToProduct(config, productId) {
       in_stock: inStock,
       gtin: document.getElementById("gtin-value").value || null,
       mpn: document.getElementById("mpn-value").value || null,
+      seller: document.getElementById("seller-value").value || null,
+      shipping_destination_supported: document.getElementById("shipping-unavailable-value").value === "false" ? false : null,
     }),
   });
   const data = await resp.json().catch(() => ({}));
@@ -384,8 +472,15 @@ document.addEventListener("DOMContentLoaded", async () => {
           detectedGtin = result.gtin || "";
           document.getElementById("gtin-value").value = result.gtin || "";
           document.getElementById("mpn-value").value = result.mpn || "";
+          document.getElementById("seller-value").value = result.seller || "";
           if (result.gtin) {
             document.getElementById("gtin-label").textContent = `GTIN verified on page: ${result.gtin}`;
+          }
+          if (result.shippingUnavailable) {
+            document.getElementById("shipping-unavailable-value").value = "false";
+            const warn = document.getElementById("shipping-warning");
+            warn.style.display = "block";
+            warn.textContent = "Shipping warning detected on this page: the store may not ship to your selected country. Saving will mark this offer as not shipping to your destination.";
           }
           if (result.currency) {
             const curSel = document.getElementById("currency");
